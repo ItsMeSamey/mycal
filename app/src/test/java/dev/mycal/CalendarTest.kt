@@ -20,6 +20,33 @@ import java.time.LocalDate
 @Config(sdk=[36],qualifiers="en-rUS-w390dp-h844dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CalendarTest {
+    @Test fun monthJumpClampsTheDayAndEventPickerIncludesLeapDay() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val a=c.get()
+            var date=LocalDate.of(2027,1,31)
+            val jump=a.dateControl(date,true) { date=it }
+            a.ui.install(a.ui.group(jump))
+            fun settle() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            settle()
+            fun View.tap(tag:String) { settle(); assertTrue(requireNotNull(findViewWithTag<View>(tag)) { tag }.performClick()) }
+            jump.tap("Date level")
+            jump.tap("Next 12 years")
+            jump.tap("2028")
+            jump.tap("February 2028")
+            assertEquals(LocalDate.of(2028,2,29),date)
+            val day=a.dateControl(date,false) { date=it }
+            a.ui.install(a.ui.group(day))
+            day.tap("Date level")
+            day.tap("March 2028")
+            day.tap("Wednesday 1 March 2028")
+            assertEquals(LocalDate.of(2028,3,1),date)
+            val next=a.dateControl(date,false) { date=it }
+            a.ui.install(a.ui.group(next))
+            next.tap("Previous month")
+            next.tap("Tuesday 29 February 2028")
+            assertEquals(LocalDate.of(2028,2,29),date)
+        }
+    }
     @Test fun light() = checkCalendar("light",780,1688)
     @Test @Config(qualifiers="en-rUS-w320dp-h640dp-night-xhdpi")
     fun compact() = checkCalendar("compact",640,1280)

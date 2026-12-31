@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { visible=false; tasks.removeCallbacks(refresh); super.onPause() }
     override fun onStop() { picker?.dismiss(); super.onStop() }
     private fun release() {
+        dismissPicker()
         fields.forEach { it.close() }
         fields.clear()
         picker?.close()
@@ -192,7 +193,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val outer=FrameLayout(this)
+        val outer=if (!settings && draft==null) zoomHost() else FrameLayout(this)
         outer.addView(root,FrameLayout.LayoutParams(if(resources.configuration.screenWidthDp>720) dp(720) else -1,-1,Gravity.CENTER_HORIZONTAL))
         ui.install(outer)
         if (direction!=0) {
@@ -200,6 +201,13 @@ class MainActivity : ComponentActivity() {
             body.alpha=.45f
             body.animate().translationX(0f).alpha(1f).setDuration(180).start()
         }
+    }
+    internal fun changeView(week:Boolean) {
+        if (week==weekly) return
+        weekly=week
+        getPreferences(MODE_PRIVATE).edit().putBoolean("weekly",week).apply()
+        weekOffset=null
+        render()
     }
     internal fun move(delta: Int) {
         date=if (weekly) date.plusWeeks(delta.toLong()) else date.plusMonths(delta.toLong())
@@ -225,14 +233,12 @@ class MainActivity : ComponentActivity() {
             val month=if(crosses) "${from.format(fmt)} / ${to.format(fmt)}" else date.format(fmt)
             put(ui.text(month,if(crosses) TITLE_MEDIUM else if(compact) HEADLINE_SMALL else HEADLINE_MEDIUM))
             contentDescription="Choose date"
-            setOnClickListener { pickDate(date) { date=it; weekOffset=null; render() } }
+            tag="Choose date"
+            setOnClickListener { pickDate(date,true) { date=it; weekOffset=null; render() } }
         })
         val mode=if(weekly) "Month" else "Week"
         bar.addView(command(mode) {
-            weekly=!weekly
-            getPreferences(MODE_PRIVATE).edit().putBoolean("weekly",weekly).apply()
-            weekOffset=null
-            render()
+            changeView(!weekly)
         }.apply {
             tag=mode
             contentDescription="Show ${mode.lowercase()} view"
@@ -334,6 +340,40 @@ class MainActivity : ComponentActivity() {
         }
         return ui.group(content)
     }
+    // Picker windows share the active SmallThingz appearance.
+    private var modal: NativeFloatingDialog?=null
+    private val pickerLeases=mutableListOf<AutoCloseable>()
+    internal fun ownPicker(item:AutoCloseable) { pickerLeases.add(item) }
+
+    private fun dismissPicker() {
+        val active=modal
+        modal=null
+        active?.dismiss()
+        pickerLeases.forEach { it.close() }
+        pickerLeases.clear()
+    }
+
+    private fun showPicker(content:()->View) {
+        dismissPicker()
+        currentFocus?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken,0) }
+        val anchor=findViewById<View>(android.R.id.content)
+        modal=NativeFloatingDialog(anchor,resources.displayMetrics.density,::dismissPicker,NativeDialogEdge.BOTTOM) { _,_,_ ->
+            val scroll=ScrollView(this).apply {
+                addView(content().apply { setPadding(dp(8),dp(8),dp(8),dp(8)) },-1,-2)
+            }
+            val holder=FrameLayout(this).apply {
+                val bars=androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+                val safe=androidx.core.view.ViewCompat.getRootWindowInsets(anchor)?.getInsets(bars) ?: androidx.core.graphics.Insets.NONE
+                setPadding(dp(12)+safe.left,dp(8),dp(12)+safe.right,dp(12)+safe.bottom)
+                addView(ui.group(scroll),FrameLayout.LayoutParams(minOf(dp(420),resources.displayMetrics.widthPixels-dp(24)),-2,Gravity.CENTER_HORIZONTAL))
+            }
+            NativeFloatingDialogContent(holder,bindWindowAccessibility={},dispose={})
+        }.also { it.show() }
+    }
+
+    fun pickDate(day:LocalDate, jump:Boolean=false, change:(LocalDate)->Unit) {
+        showPicker { dateControl(day,jump) { dismissPicker(); change(it) } }
+    }
     private inner class DayMark(val ink:Int?,val filled:Boolean,val dots:List<Int>): Drawable() {
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         override fun draw(c: Canvas) {
@@ -355,9 +395,6 @@ class MainActivity : ComponentActivity() {
         override fun setAlpha(a:Int) { paint.alpha=a }
         override fun setColorFilter(f:ColorFilter?) { paint.colorFilter=f }
         @Deprecated("Android") override fun getOpacity()=PixelFormat.TRANSLUCENT
-    }
-    fun pickDate(day:LocalDate, change:(LocalDate)->Unit) {
-        DatePickerDialog(this,{ _,y,m,d -> change(LocalDate.of(y,m+1,d)) },day.year,day.monthValue-1,day.dayOfMonth).show()
     }
     private fun <T> choice(content:DropdownContent<T>, change:(T)->Unit):View {
         val group=picker ?: DropdownGroup(ui.theme,{ findViewById(android.R.id.content) },{ !isFinishing },
@@ -420,8 +457,7 @@ class MainActivity : ComponentActivity() {
             val sameDay=!start && at.toLocalDate()==event.start.local().toLocalDate()
             return ui.row(kind,if (sameDay) null else dateText,
                 command(time(ms)) {
-                    TimePickerDialog(this,{ _,h,m -> update(start,at.withHour(h).withMinute(m).withSecond(0).withNano(0)) },
-                        at.hour,at.minute,android.text.format.DateFormat.is24HourFormat(this)).show()
+                    showPicker { timeControl(at) { dismissPicker(); update(start,it) } }
                 }.apply { tag="$kind time"; contentDescription="$kind at ${time(ms)}" }) {
                 pickDate(at.toLocalDate()) { update(start,it.atTime(at.toLocalTime()).atZone(at.zone)) }
             }.apply {
