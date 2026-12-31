@@ -24,14 +24,17 @@ Use a trusted folder. Files contain plain JSON, including notes, old versions an
 
 ## Build
 
-Use JDK 21, Android SDK 37, Build Tools 37.0.0 and Python 3.
+Use JDK 21, Android SDK 37 and Build Tools 37.0.0. The upstream Android UI library also runs build-time asset checks.
 
 ```sh
 git clone --recurse-submodules https://github.com/ItsMeSamey/mycal.git
 cd mycal
-python3 desktop/interop.py
+cmake -S desktop -B build/desktop
+cmake --build build/desktop --parallel 2
+ctest --test-dir build/desktop
+QT_QPA_PLATFORM=offscreen ./build/desktop/MyCal --exchange-test app/build/qt-exchange
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
-python3 desktop/interop.py
+QT_QPA_PLATFORM=offscreen ./build/desktop/MyCal --exchange-test app/build/qt-exchange
 ```
 
-The Python scripts around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). Desktop uses PySide6.
+The two exchange commands around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). The desktop client is C++17 with SmallThingz Qt Widgets.

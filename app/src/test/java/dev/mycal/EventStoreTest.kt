@@ -21,7 +21,7 @@ class EventStoreTest {
     private fun Event.name(n: Int) = "${id}_${updated}_00000000-0000-0000-0000-${n.toString().padStart(12, '0')}.mycal"
 
     @Test fun desktopExchange() {
-        val dir=java.io.File("build/exchange")
+        val dir=java.io.File("build/qt-exchange")
         val input=dir.listFiles()?.filter { it.extension=="mycal" }.orEmpty()
         org.junit.Assume.assumeTrue(input.isNotEmpty())
         store.importFiles(input.associate { it.name to it.readText() })

@@ -28,7 +28,9 @@ fun Event.on(d: LocalDate) = start < d.plusDays(1).begin() && end > d.begin()
 fun reminderText(n: Int) = when {
     n<0 -> "None"
     n==0 -> "At start"
-    n%1440==0 -> "${n/1440} d before"
+    n==10080 -> "1 week before"
+    n==1440 -> "1 day before"
+    n%1440==0 -> "${n/1440} days before"
     n%60==0 -> "${n/60} h before"
     else -> "$n min before"
 }
@@ -42,7 +44,11 @@ class MainActivity : ComponentActivity() {
     var settings = false
     var syncFailed = false
     var undo: Event? = null
-    private val back by lazy { onBackPressedDispatcher.addCallback(this,false) { closePanel() } }
+    private var picker: DropdownGroup? = null
+    private var reminderField: DropdownField<Int>? = null
+    private val back by lazy { onBackPressedDispatcher.addCallback(this,false) {
+        if (picker?.isExpanded == true) picker?.dismiss() else closePanel()
+    } }
     private val tasks = Handler(Looper.getMainLooper())
     private var visible = false
     private val refresh = object : Runnable {
@@ -72,13 +78,15 @@ class MainActivity : ComponentActivity() {
         draft=null
         render()
     }
-    fun sync() {
-        if (folder.uri==null) return
+    fun sync(done: (() -> Unit)? = null) {
+        val tree=folder.uri ?: return
         val before=store.events()
         folder.sync { ok -> runOnUiThread {
+            if (folder.uri!=tree || isDestroyed) return@runOnUiThread
             val changed=syncFailed == ok || before!=store.events()
             syncFailed=!ok
             if (visible && changed && draft==null) render()
+            done?.invoke()
         } }
     }
     val chooseFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -124,9 +132,17 @@ class MainActivity : ComponentActivity() {
         refresh.run()
     }
     override fun onPause() { visible=false; tasks.removeCallbacks(refresh); super.onPause() }
-    override fun onDestroy() { ui.close(); super.onDestroy() }
-    fun render(direction: Int=0) {
+    override fun onStop() { picker?.dismiss(); super.onStop() }
+    private fun release() {
+        reminderField?.close()
+        reminderField=null
+        picker?.close()
+        picker=null
         if (::ui.isInitialized) ui.close()
+    }
+    override fun onDestroy() { release(); super.onDestroy() }
+    fun render(direction: Int=0) {
+        release()
         val mode=NativeThemeMode.SYSTEM
         val appearance=NativeUiAppearance(colorScheme=NativeColorScheme)
         ui=ScreenControls(this,mode,ControlTheme.resolve(this,mode,appearance))
@@ -237,7 +253,7 @@ class MainActivity : ComponentActivity() {
         val active=visibleEvents.filter { it.on(date) }
         val tomorrow=date.plusDays(1).begin()
         val upcoming=events.asSequence().filter { it.start>=tomorrow }.take(12).toList()
-        body.put(ui.text(date.format(DateTimeFormatter.ofPattern("EEE, MMM d",locale)),TITLE_LARGE),22)
+        body.put(ui.text(date.format(DateTimeFormatter.ofPattern("EEEE d",locale)),TITLE_LARGE),16)
         if (active.isEmpty()) body.put(command("Add event",true,::create),12)
         active.forEach { body.put(eventCard(it),10) }
         if (upcoming.isNotEmpty()) {
@@ -257,7 +273,11 @@ class MainActivity : ComponentActivity() {
         val content=row().apply {
             setPadding(dp(14),dp(6),dp(12),dp(6))
             addView(View(context).apply { background=RoundMark(categoryColors[event.color]) },dp(5),dp(44))
-            flex(ui.row(event.title,range,reminder) { draft=event; render() }.apply { tag=event.id })
+            flex(ui.row(event.title,range,reminder) { draft=event; render() }.apply {
+                tag=event.id
+                detailView.maxLines=2
+                titleView.maxLines=2
+            })
         }
         return ui.group(content)
     }
@@ -286,17 +306,34 @@ class MainActivity : ComponentActivity() {
     fun pickDate(day:LocalDate, change:(LocalDate)->Unit) {
         DatePickerDialog(this,{ _,y,m,d -> change(LocalDate.of(y,m+1,d)) },day.year,day.monthValue-1,day.dayOfMonth).show()
     }
+    private fun reminder(selected:Int): View {
+        val group=DropdownGroup(ui.theme,{ findViewById(android.R.id.content) },{ !isFinishing },
+            DropdownSelectionPolicy.EXPLICIT,DropdownDismissPolicy.CANCEL)
+        picker=group
+        val options=sortedSetOf(-1,0,5,10,15,30,60,120,1440,10080,selected)
+        val content=DropdownContent("Reminder",selected,options.toList(),::reminderText)
+        val field=group.field(this,content) { minutes ->
+            draft=draft?.copy(reminder=minutes)
+            reminderField?.bind(content.copy(selected=minutes))
+        }
+        reminderField=field
+        return field.view.apply { tag="Reminder" }
+    }
     private fun edit(bar:LinearLayout, body:LinearLayout, event:Event) {
         val stored=store.events().find { it.id==event.id }
-        val title=ui.field("Event title").apply {
+        val title=ui.field("Title").apply {
             tag="Title"
             filters=arrayOf(android.text.InputFilter.LengthFilter(160))
             setText(event.title)
-            doAfterTextChanged { draft=draft?.copy(title=it.toString()) }
+            imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            doAfterTextChanged {
+                if (!it.isNullOrBlank()) error=null
+                draft=draft?.copy(title=it.toString())
+            }
         }
         bar.addView(icon(Icon.Close,"Cancel",::closePanel))
         bar.flex(ui.text(if(stored==null) "New event" else "Edit event",TITLE_LARGE))
-        bar.addView(command("Save",true) {
+        val save=command("Save",true) {
             val value=draft ?: return@command
             if (value.title.isBlank()) { title.error="Enter a title"; title.requestFocus(); return@command }
             if (value.end<=value.start) return@command
@@ -307,8 +344,12 @@ class MainActivity : ComponentActivity() {
             sync()
             if (value.reminder>=0 && Build.VERSION.SDK_INT>=33 && !getSystemService(NotificationManager::class.java)!!.areNotificationsEnabled())
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),1)
-        }.apply { tag="Save" })
-        body.put(title,10)
+        }.apply {
+            tag="Save"
+            if(event.end<=event.start) bind("Save",false,ui.colors.buttonPalette)
+        }
+        bar.addView(save)
+        body.put(title,4)
         fun update(start:Boolean, at:ZonedDateTime) {
             val live=draft ?: return
             val ms=at.millis()
@@ -319,75 +360,112 @@ class MainActivity : ComponentActivity() {
         fun whenRow(start:Boolean):View {
             val ms=if(start) event.start else event.end
             val at=ms.local()
-            return ui.row(if(start) "Starts" else "Ends",at.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")),
+            val kind=if (start) "Starts" else "Ends"
+            val dateText=at.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy"))
+            val sameDay=!start && at.toLocalDate()==event.start.local().toLocalDate()
+            return ui.row(kind,if (sameDay) null else dateText,
                 command(time(ms)) {
-                    TimePickerDialog(this,{ _,h,m -> update(start,at.withHour(h).withMinute(m)) },
+                    TimePickerDialog(this,{ _,h,m -> update(start,at.withHour(h).withMinute(m).withSecond(0).withNano(0)) },
                         at.hour,at.minute,android.text.format.DateFormat.is24HourFormat(this)).show()
-                }) { pickDate(at.toLocalDate()) { update(start,it.atTime(at.toLocalTime()).atZone(at.zone)) } }
+                }.apply { tag="$kind time"; contentDescription="$kind at ${time(ms)}" }) {
+                pickDate(at.toLocalDate()) { update(start,it.atTime(at.toLocalTime()).atZone(at.zone)) }
+            }.apply {
+                tag="$kind date"
+                contentDescription="Change date, $kind $dateText"
+                detailView.maxLines=2
+            }
         }
-        body.put(ui.group(whenRow(true),whenRow(false)),14)
-        if (event.end<=event.start) body.put(ui.text("End must be after start"),8)
-        val reminders=listOf(-1,0,5,10,15,30,60,120,1440,10080)
-        body.put(ui.group(ui.row("Reminder",reminderText(event.reminder)) {
-            val choices=column()
-            val popup=PopupWindow(choices,dp(210),-2,true)
-            reminders.forEach { n -> choices.put(command(reminderText(n),n==event.reminder) {
-                popup.dismiss()
-                draft=draft?.copy(reminder=n)
-                render()
-            }) }
-            popup.contentView=ScrollView(this).apply {
-                addView(ui.group(choices),-1,-2)
+        body.put(ui.group(whenRow(true),whenRow(false)),10)
+        if (event.end<=event.start) body.put(ui.text("End must be after start",BODY_MEDIUM).apply {
+            setTextColor(ui.colors.error)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        },6)
+        body.put(reminder(event.reminder),10)
+        val swatches=row()
+        val marks=categoryColors.mapIndexed { i,color ->
+            val mark=number(if(i==event.color) "✓" else "",18,ui.colors.surface).apply {
+                background=RoundMark(color)
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            popup.elevation=dp(8).toFloat()
-            popup.isOutsideTouchable=true
-            popup.showAtLocation(body,Gravity.CENTER,0,0)
-        }),12)
-        body.put(row().apply {
-            categoryColors.forEachIndexed { i,color ->
-                val cell=FrameLayout(context).apply {
-                    contentDescription=categoryNames[i]
-                    isSelected=i==event.color
-                    addView(number(if (isSelected) "✓" else "",18,ui.colors.surface).apply {
-                        background=RoundMark(color)
-                    },FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER))
-                    setOnClickListener { draft=draft?.copy(color=i); render() }
+            swatches.flex(FrameLayout(this).apply {
+                tag=categoryNames[i]
+                contentDescription=categoryNames[i]
+                isSelected=i==event.color
+                addView(mark,FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER))
+            },dp(48))
+            mark
+        }
+        marks.indices.forEach { i ->
+            swatches.getChildAt(i).setOnClickListener {
+                draft=draft?.copy(color=i)
+                marks.forEachIndexed { j,mark ->
+                    swatches.getChildAt(j).isSelected=i==j
+                    mark.text=if(i==j) "✓" else ""
                 }
-                flex(cell,dp(54))
             }
-        },10)
+        }
+        body.put(swatches,6)
         body.put(ui.field("Notes").apply {
+            tag="Notes"
             setSingleLine(false)
             maxLines=6
             filters=arrayOf(android.text.InputFilter.LengthFilter(4096))
             setText(event.notes)
             doAfterTextChanged { draft=draft?.copy(notes=it.toString()) }
         },10)
-        if (stored!=null) body.put(command("Delete event") {
+        if (stored!=null) body.put(command("Delete") {
             store.delete(stored)
             undo=stored
             closePanel()
             sync()
             tasks.postDelayed({ if(undo===stored) { undo=null; if(visible && draft==null && !settings) render() } },10000)
-        }.apply { tag="Delete" },20)
+        }.apply { tag="Delete" },8)
     }
     private fun preferences(bar:LinearLayout,body:LinearLayout) {
         bar.addView(icon(Icon.ArrowBack,"Back",::closePanel))
         bar.flex(ui.text("Settings",HEADLINE_SMALL))
         val linked=folder.uri!=null
-        val status=when { syncFailed -> "Folder unavailable"; linked -> "Linked"; else -> "Link folder" }
-        body.put(ui.group(ui.row("MySync",status,icon(Icon.Folder,"Choose folder") { chooseFolder.launch(null) }) {
-            if(linked) sync() else chooseFolder.launch(null)
-        }),14)
-        body.put(ui.text("Use a private MySync folder. Linking merges all event history, including deleted events.",BODY_MEDIUM,singleLine=false,muted=true),10)
-        if(linked) body.put(command("Disconnect") { folder.link(null); syncFailed=false; render() })
-        body.put(ui.group(ui.row("Notifications") {
-            startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        val status=when {
+            syncFailed -> "Folder unavailable"
+            linked -> "Sync now"
+            else -> "Link folder"
+        }
+        lateinit var source: NativeSettingsRow
+        source=ui.row("MySync",status,icon(Icon.Folder,"Choose folder") { chooseFolder.launch(folder.uri) }) {
+            if (!linked || syncFailed) chooseFolder.launch(folder.uri)
+            else {
+                source.isEnabled=false
+                source.detailView.text="Syncing…"
+                sync {
+                    source.isEnabled=true
+                    source.detailView.text=if (syncFailed) "Folder unavailable" else "Synced"
+                    source.postDelayed({ if (source.isEnabled) source.detailView.text=status },2000)
+                }
+            }
+        }
+        val disconnect=if (!linked) null else ui.row("Disconnect") {
+            folder.link(null)
+            syncFailed=false
+            render()
+        }
+        body.put(ui.group(*listOfNotNull(source,disconnect).toTypedArray()),6)
+        body.put(ui.text("Choose a private folder. Sync includes deleted events and past versions.",
+            BODY_MEDIUM,singleLine=false,muted=true),8)
+        val appUri=android.net.Uri.parse("package:$packageName")
+        fun openSettings(intent:Intent) {
+            runCatching { startActivity(intent) }.onFailure {
+                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,appUri))
+            }
+        }
+        val enabled=getSystemService(NotificationManager::class.java)!!.areNotificationsEnabled()
+        val notifications=ui.row("Notifications",accessory=ui.text(if(enabled) "On" else "Off",muted=true)) {
+            openSettings(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))
-        }),16)
-        if(!store.exact) body.put(ui.group(ui.row("Allow exact reminders") {
-            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,android.net.Uri.parse("package:$packageName")))
-        }),12)
+        }
+        val exact=if(store.exact) null else ui.row("Allow exact reminders") {
+            openSettings(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,appUri))
+        }
+        body.put(ui.group(*listOfNotNull(notifications,exact).toTypedArray()),18)
     }
 }
 class RoundMark(ink:Int): Drawable() {

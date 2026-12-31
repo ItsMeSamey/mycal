@@ -1,28 +1,20 @@
 # MyCal desktop
 
-Use Python 3.11 or 3.12 with a graphical desktop on Windows, macOS or Linux. From this directory run the commands for your platform.
-
-### macOS and Linux
+Native C++17, Qt 6 Widgets and [SmallThingz UI](https://github.com/SmallThingz/ui). Build with CMake 3.21+ and a Qt 6.3+ development kit. Set CMAKE_PREFIX_PATH to the Qt installation when necessary. From the repository root run
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python mycal.py
+git submodule update --init --recursive
+cmake -S desktop -B build/desktop -DCMAKE_BUILD_TYPE=Release
+cmake --build build/desktop --config Release --parallel 2
+ctest --test-dir build/desktop -C Release --output-on-failure
 ```
 
-### Windows PowerShell
+Launch MyCal from the build directory. Windows multi-configuration generators use the Release directory. macOS builds an app bundle. The Linux executable needs the Qt 6 Widgets, Core and GUI libraries and a display plugin.
 
-```powershell
-py -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe mycal.py
-```
+- Double-click a day or press Ctrl+N to add an event. Activate an agenda entry to edit or delete it. Ctrl+Return saves.
+- Today uses Ctrl+T. Page Up and Page Down change months.
+- Keep MyCal running for reminders. It uses tray notifications or a native message window.
+- Select Link MySync to merge a dedicated MySync folder, including past revisions and deletions. The app checks for changes every ten seconds and after edits. Disconnecting leaves both copies intact.
+- The data directory and settings.ini use the same location as MyCal 1.0. All times display in local time.
 
-- Pick a day and select **New event** or press Ctrl+N. Ctrl+T selects today. Click an agenda item to edit or delete it.
-- Keep MyCal running for reminders. Enable desktop notifications. Without tray support, MyCal opens a reminder window. Quitting stops reminders and sync.
-- Events use local display time and absolute timestamps. MyCal saves revisions under the system app data directory for MyCal.
-- For cross-device sync, set up MySync separately. Select **Link MySync** and choose a dedicated folder managed by MySync on both devices. Confirm the merge. MyCal checks every 10 seconds and after edits. MySync handles transport between devices.
-- The folder stores plain JSON including prior versions and deleted events. Share it only with trusted devices. The latest timestamp wins, then the last filename in lexicographic order. Keep device clocks aligned.
-- To disconnect, click **MySync linked** or **MySync offline**. Both copies remain. Linking a different folder merges all local history into it.
-
-Run tests with the virtual environment's Python and `-m unittest -v`. They use temporary folders and an offscreen window.
+The desktop app links SmallThingz::Widgets and uses DesktopUi, ChromeToolBar, FlatHeader, Pane, SummaryDelegate and FormRows. Qt supplies the native model, keyboard handling, widgets and dialogs.
