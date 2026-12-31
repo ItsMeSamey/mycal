@@ -266,7 +266,7 @@ class MainActivity : ComponentActivity() {
         }.apply {
             tag=mode
             contentDescription="Show ${mode.lowercase()} view"
-        })
+        },LinearLayout.LayoutParams(-2,-2).apply { marginEnd=dp(if(resources.configuration.screenWidthDp<360) 6 else 16) })
         bar.addView(icon(Icon.Settings,"Settings") { settings=true; render() })
         bar.addView(icon(Icon.Add,"Add event",::create))
     }

@@ -6,6 +6,8 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import smallthingz.ui.components.NativeChoice
+import smallthingz.ui.components.NativeChoiceStyle
+import smallthingz.ui.components.NativeChip
 import smallthingz.ui.components.NativeDurationWheelView
 import smallthingz.ui.components.NativeSegmentedChoice
 import smallthingz.ui.text.NativeTypographyRole
@@ -93,7 +95,9 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
         addView(ui.text(":", NativeTypographyRole.HEADLINE_MEDIUM))
         flex(wheel(false))
         if (!full) {
-            val period = NativeSegmentedChoice(context, ui.colors.settingsControls, fixedColumns = 1, maxColumns = 1)
+            val period = NativeSegmentedChoice(context, ui.colors.settingsControls,
+                NativeChoiceStyle(radiusDp=0f,horizontalPaddingDp=0f,verticalPaddingDp=2f,textSizeSp=13f,outlined=false),
+                gapDp=0f,fixedColumns=1,maxColumns=1,movingSelectionBackground=true)
             period.tag = "Period"
             val options = listOf(NativeChoice("0", "AM"), NativeChoice("1", "PM"))
             period.bind(options, (hour / 12).toString())
@@ -104,7 +108,14 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
                 true
             }
             ownPicker(period)
-            addView(period, dp(68), -2)
+            repeat(period.childCount) { i ->
+                period.getChildAt(i).apply { minimumHeight=dp(40); (this as NativeChip).minHeight=minimumHeight }
+            }
+            val shell=ui.appearance.groupSurfaces.settingsGroup.copy(cornerRadiusDp=10f,outlined=true)
+            addView(shell.create(context).apply {
+                shell.bindImmediately(this,ui.colors)
+                addRow(period)
+            },android.widget.LinearLayout.LayoutParams(dp(48),-2).apply { marginEnd=dp(10) })
         }
     }
     validate()
