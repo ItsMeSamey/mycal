@@ -54,6 +54,9 @@ class CalendarTest {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
             val a=c.get()
             assertEquals(ControlTheme.resolve(a).palette,a.ui.colors)
+            a.categoryColors.forEach { color ->
+                assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(a.ui.colors.surface,color)>=4.5)
+            }
             fun capture(id:Int) {
                 val v=a.window.decorView
                 v.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY))
@@ -76,9 +79,17 @@ class CalendarTest {
             a.store.save(first)
             a.store.save(event(13,12,"Lunch with Nina",1))
             a.store.save(event(13,16,"Yoga class",2))
-            listOf(2,4,6,10,11,15,17,18,23,26,27).forEach { a.store.save(event(it,10,"Studio",it%4)) }
+            listOf(2,4,6,10,11,15,17,18,23,26,27).forEach { a.store.save(event(it,10,listOf("Gym","Studio","Run","Coffee","Lab")[it%5],it%5)) }
             a.render()
             capture(0)
+            a.scaleCalendar(4f,h/2f)
+            capture(3)
+            val cell=a.window.decorView.findViewWithTag<android.view.ViewGroup>(date.toString())
+            assertTrue(cell.childCount>=2)
+            assertEquals(first.title,(cell.getChildAt(1) as android.widget.TextView).text.toString())
+            assertEquals(3f,a.monthScale)
+            a.scaleCalendar(.1f,h/2f)
+            assertEquals(1f,a.monthScale)
             tap(first.id)
             capture(1)
             assertEquals(first.id,a.draft?.id)

@@ -1,7 +1,7 @@
 package dev.mycal
 
 import android.graphics.*
-import android.graphics.drawable.Drawable
+import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -17,28 +17,43 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import kotlin.math.roundToInt
-private data class Slice(val event:Event,val top:Int,val bottom:Int,var lane:Int=0,var lanes:Int=1)
 
-private val MainActivity.hourHeight get() = dp(if(resources.configuration.screenHeightDp<740) 50 else 58)
+private class Slice(val event:Event,val start:Int,val end:Int) {
+    var top=0
+    var bottom=0
+    var lane=0
+    var lanes=1
+}
+
+private val MainActivity.hourHeight get() =
+    (dp(if(resources.configuration.screenHeightDp<740) 50 else 58)*weekScale).roundToInt()
 
 internal fun MainActivity.focusWeekEvent(start:Long) {
     weekOffset=maxOf(0,start.local().hour-1)*hourHeight
 }
 
-// Resolve lanes using the rendered bounds, including short events clamped to midnight.
-private fun MainActivity.slices(day:LocalDate, events:List<Event>):List<Slice> {
+// Convert to local seconds only once, even when a pinch spans many frames.
+private fun slices(day:LocalDate, events:List<Event>):List<Slice> {
     val from=day.begin()
     val until=day.plusDays(1).begin()
-    val hour=hourHeight
-    fun pixel(ms:Long)=(ms.local().toLocalTime().toSecondOfDay()*hour/3600f).roundToInt()
-    val items=events.filter { it.start<until && it.end>from }.map {
-        val start=if(it.start<=from) 0 else pixel(it.start)
-        val end=if(it.end>=until) 24*hour else pixel(it.end)
-        val span=if (end>start) end-start else ((it.end-it.start)*hour/3600000f).roundToInt()
+    return events.filter { it.start<until && it.end>from }.map {
+        val start=if(it.start<=from) 0 else it.start.local().toLocalTime().toSecondOfDay()
+        val end=if(it.end>=until) 86400 else it.end.local().toLocalTime().toSecondOfDay()
+        Slice(it,start,end)
+    }
+}
+
+// Recompute overlap using painted heights, retaining each event's original child index.
+private fun MainActivity.arrange(slices:List<Slice>,hour:Int) {
+    for(s in slices) {
+        val start=(s.start*hour/3600f).roundToInt()
+        val end=(s.end*hour/3600f).roundToInt()
+        val span=if (end>start) end-start else ((s.event.end-s.event.start)*hour/3600000f).roundToInt()
         val height=maxOf(dp(16),span-dp(2))
-        val top=minOf(start+dp(1),24*hour-height)
-        Slice(it,top,top+height)
-    }.sortedBy { it.top }
+        s.top=minOf(start+dp(1),24*hour-height)
+        s.bottom=s.top+height
+    }
+    val items=slices.sortedBy { it.top }
     val occupied=mutableListOf<Int>()
     var group=0
     fun finish(end:Int) {
@@ -53,21 +68,8 @@ private fun MainActivity.slices(day:LocalDate, events:List<Event>):List<Slice> {
         if(free<0) occupied.add(item.bottom) else occupied[free]=item.bottom
     }
     finish(items.size)
-    return items
 }
 
-private class Block(private val color:Int,private val corner:Float): Drawable() {
-    private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-    override fun draw(canvas:Canvas) {
-        paint.color=ColorUtils.setAlphaComponent(color,55)
-        canvas.drawRoundRect(RectF(bounds),corner,corner,paint)
-        paint.color=color
-        canvas.drawRoundRect(0f,0f,corner*.6f,bounds.height().toFloat(),corner*.3f,corner*.3f,paint)
-    }
-    override fun setAlpha(alpha:Int) { paint.alpha=alpha }
-    override fun setColorFilter(filter:ColorFilter?) { paint.colorFilter=filter }
-    @Deprecated("Android") override fun getOpacity()=PixelFormat.TRANSLUCENT
-}
 
 internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:ScrollView) {
     val locale=resources.configuration.locales[0]
@@ -77,7 +79,8 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     val end=start.plusWeeks(1).begin()
     val begin=start.begin()
     val events=store.events().inWindow(begin,end)
-    val hour=hourHeight
+    var hour=hourHeight
+    val resize=mutableListOf<()->Unit>()
     val gutter=dp(36)
     val edge=dp(8)
     val palette=ui.colors
@@ -116,6 +119,7 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
             setOnClickListener { date=day; render() }
         },LinearLayout.LayoutParams(0,-2,weight))
         val items=slices(day,events)
+        arrange(items,hour)
         val line=Paint()
         val column=object:FrameLayout(this) {
             init { setWillNotDraw(false) }
@@ -164,14 +168,31 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
                 maxLines=maxOf(1,height/dp(16))
                 ellipsize=TextUtils.TruncateAt.END
                 gravity=Gravity.TOP or Gravity.START
-                setPadding(dp(if(compact) 4 else 5),dp(2),dp(if(compact) 0 else 2),0)
-                background=Block(categoryColors[event.color],dp(5).toFloat())
+                setPadding(dp(if(compact) 2 else 3),dp(2),dp(if(compact) 0 else 2),0)
+                setTextColor(palette.surface)
+                background=ColorDrawable(categoryColors[event.color])
                 contentDescription="${event.title}, $day, ${time(event.start)} to ${time(event.end)}"
                 setOnClickListener { date=day; editOccurrence(event) }
             }
             column.addView(label,FrameLayout.LayoutParams(-1,height).apply {
                 topMargin=slice.top
             })
+        }
+        resize.add {
+            arrange(items,hour)
+            for(h in 0..23) {
+                val slot=column.getChildAt(h).layoutParams as FrameLayout.LayoutParams
+                slot.topMargin=h*hour
+                slot.height=hour
+            }
+            items.forEachIndexed { i,slice ->
+                val label=column.getChildAt(24+i) as NativeText
+                val params=label.layoutParams as FrameLayout.LayoutParams
+                params.topMargin=slice.top
+                params.height=slice.bottom-slice.top
+                val lines=maxOf(1,params.height/dp(16))
+                if(label.maxLines!=lines) label.maxLines=lines
+            }
         }
         if(day==today) nowColumn=column
         table.addView(column,LinearLayout.LayoutParams(0,24*hour,weight))
@@ -186,6 +207,38 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     }
     val offset=weekOffset ?: maxOf(0,preferred)*hour
     scroll.tag="Week scroll"
+    // Several pinch samples may arrive before the next layout. Keep their subpixel
+    // offset and apply it only once the resized content has its new scroll range.
+    var pending:Float?=null
+    table.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ ->
+        pending?.let {
+            pending=null
+            scroll.scrollTo(0,it.roundToInt())
+            weekOffset=scroll.scrollY
+        }
+    }
+    val position=IntArray(2)
+    weekZoom=zoom@{ factor,focusY ->
+        if(!factor.isFinite() || factor<=0f) return@zoom
+        weekScale=(weekScale*factor).coerceIn(.6f,2.5f)
+        val next=hourHeight
+        if(next==hour) return@zoom
+        (root.parent as View).getLocationInWindow(position)
+        val windowY=focusY+position[1]
+        scroll.getLocationInWindow(position)
+        val y=(windowY-position[1]).coerceIn(0f,scroll.height.toFloat())
+        val at=((pending ?: scroll.scrollY.toFloat())+y)/hour
+        pending=at*next-y
+        hour=next
+        for(h in 0..23) (rail.getChildAt(h).layoutParams as FrameLayout.LayoutParams).topMargin=h*hour
+        resize.forEach { it() }
+        for(i in 0 until table.childCount) {
+            val child=table.getChildAt(i)
+            child.layoutParams.height=24*hour
+            child.requestLayout()
+            child.invalidate()
+        }
+    }
     scroll.addOnLayoutChangeListener(object:View.OnLayoutChangeListener {
         override fun onLayoutChange(v:View,l:Int,t:Int,r:Int,b:Int,ol:Int,ot:Int,or:Int,ob:Int) {
             scroll.removeOnLayoutChangeListener(this)

@@ -41,6 +41,20 @@ class MainActivity : ComponentActivity() {
     lateinit var ui: ScreenControls
     var date = LocalDate.now()
     var weekly = false
+    internal var monthScale=1f
+    internal var weekScale=1f
+    internal var weekZoom: ((Float,Float)->Unit)?=null
+    private var revealDay=false
+    private var resizeMonth: (() -> Unit)?=null
+    internal fun scaleCalendar(factor:Float, focusY:Float) {
+        if (weekly) weekZoom?.invoke(factor,focusY) else {
+            monthScale=(monthScale*factor).coerceIn(1f,3f)
+            resizeMonth?.invoke()
+        }
+    }
+    internal fun finishZoom() {
+        getPreferences(MODE_PRIVATE).edit().putFloat("monthScale",monthScale).putFloat("weekScale",weekScale).apply()
+    }
     var weekOffset: Int? = null
     internal var nowColumn: View? = null
     private var renderedDay = LocalDate.now()
@@ -67,11 +81,16 @@ class MainActivity : ComponentActivity() {
     fun time(ms: Long) = android.text.format.DateFormat.getTimeFormat(this).format(Date(ms))
     private val categoryNames = listOf("Blue","Lavender","Mint","Rose","Amber")
     private val themeMode get() = NativeThemeMode.valueOf(getPreferences(MODE_PRIVATE).getString("theme","SYSTEM")!!)
+    private val darkEvents by lazy { themeMode.isDark(resources.configuration) }
     internal val categoryColors by lazy {
-        val dark= themeMode.isDark(resources.configuration)
-        listOf(220f,264f,165f,343f,34f).map {
-            androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(it,.62f,if(dark) .74f else .42f))
-        }
+        fun tone(hue: Float, saturation: Float, light: Float, dark: Float) =
+            androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(hue, saturation, if (darkEvents) dark else light))
+        // The stored color index is shared with desktop and all occurrences of a series.
+        listOf(tone(218f,.82f,.46f,.72f), tone(260f,.60f,.50f,.76f),
+            tone(164f,.85f,.24f,.62f), tone(351f,.70f,.45f,.73f), tone(31f,.96f,.33f,.66f))
+    }
+    internal val categoryTints by lazy {
+        categoryColors.map { androidx.core.graphics.ColorUtils.blendARGB(ui.colors.surface, it, if (darkEvents) .23f else .15f) }
     }
     fun column() = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
     fun row() = LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
@@ -107,6 +126,9 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val prefs=getPreferences(MODE_PRIVATE)
+        monthScale=prefs.getFloat("monthScale",1f)
+        weekScale=prefs.getFloat("weekScale",1f)
         if (state!=null) {
             date=LocalDate.ofEpochDay(state.getLong("date"))
             weekly=state.getBoolean("weekly")
@@ -171,6 +193,8 @@ class MainActivity : ComponentActivity() {
     fun render(direction: Int=0) {
         release()
         nowColumn=null
+        weekZoom=null
+        resizeMonth=null
         renderedDay=LocalDate.now()
         ui=ScreenControls(this,themeMode)
         back.isEnabled=settings || draft!=null
@@ -189,7 +213,7 @@ class MainActivity : ComponentActivity() {
             draft!=null -> edit(toolbar,body,draft!!)
             else -> {
                 calendarBar(toolbar)
-                if(weekly) week(root,body,scroll) else month(body)
+                if(weekly) week(root,body,scroll) else month(body,scroll)
             }
         }
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -247,6 +271,17 @@ class MainActivity : ComponentActivity() {
         bar.addView(icon(Icon.Add,"Add event",::create))
     }
     internal fun swipeGrid(): LinearLayout = object : LinearLayout(this) {
+            private val rule=Paint().apply { color=ui.colors.outlineVariant; strokeWidth=maxOf(1f,dp(1)*.55f) }
+            override fun dispatchDraw(canvas:Canvas) {
+                if (orientation==VERTICAL && monthScale>1f) {
+                    rule.alpha=(minOf(1f,monthScale-1f)*130).roundToInt()
+                    for (i in 3 until childCount) {
+                        val y=getChildAt(i).top.toFloat()
+                        canvas.drawLine(paddingLeft.toFloat(),y,(width-paddingRight).toFloat(),y,rule)
+                    }
+                }
+                super.dispatchDraw(canvas)
+            }
             var x0=0f
             var y0=0f
             var swipe=false
@@ -264,7 +299,7 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-    private fun month(body: LinearLayout) {
+    private fun month(body: LinearLayout,scroll:ScrollView) {
         val today=LocalDate.now()
         val events=store.events()
         val locale=resources.configuration.locales[0]
@@ -284,6 +319,7 @@ class MainActivity : ComponentActivity() {
         val monthStart=start.begin()
         val visibleEvents=events.inWindow(monthStart,monthEnd)
         val weeks=((first.toEpochDay()-start.toEpochDay()+date.lengthOfMonth()+6)/7).toInt()
+        val cells=mutableListOf<(Int)->Unit>()
         repeat(weeks) { w -> grid.put(row().apply {
             repeat(7) { i ->
                 val d=start.plusDays((w*7+i).toLong())
@@ -297,18 +333,40 @@ class MainActivity : ComponentActivity() {
                     d.month!=date.month -> ui.colors.outline
                     else -> ui.colors.ink
                 }
-                val cell=number(d.dayOfMonth.toString(),16,ink).apply {
+                val cell=column().apply {
                     tag=d.toString()
                     isSelected=selected
                     contentDescription=d.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)) + if(entries.isEmpty()) "" else ", ${entries.size} events"
-                    background=DayMark(if(selected || d==today) ui.colors.primary else null,selected,entries.take(3).map { categoryColors[it.color] })
-                    setOnClickListener { date=d; render() }
+                    setOnClickListener {
+                        date=d
+                        revealDay=monthScale>2f
+                        render()
+                    }
                     setOnLongClickListener { date=d; create(); true }
                 }
-                flex(cell,dp(if(resources.configuration.screenHeightDp<740) 44 else 50))
+                flex(cell,dp(48))
+                cells+=monthCell(cell,d,ink,selected || d==today,entries)
             }
         }) }
         body.put(ui.group(grid))
+        val compact=dp(if(resources.configuration.screenHeightDp<740) 44 else 50)
+        var previous=0
+        fun resize() {
+            val available=scroll.height-dp(4)-grid.paddingTop-grid.paddingBottom-grid.getChildAt(0).height-grid.getChildAt(1).height
+            val full=maxOf(dp(60),available/weeks)
+            val height=compact+((full-compact)*(monthScale-1f)*.5f).roundToInt()
+            if (height!=previous) {
+                cells.forEach { it(height) }
+                previous=height
+            }
+        }
+        resizeMonth=::resize
+        scroll.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> resize() }
+        resize()
+        if (revealDay) {
+            revealDay=false
+            scroll.post { scroll.smoothScrollTo(0,grid.height-dp(50)) }
+        }
         val active=visibleEvents.filter { it.on(date) }
         val tomorrow=date.plusDays(1).begin()
         val upcoming=events.upcoming(tomorrow,12,ongoing=false)
@@ -318,6 +376,46 @@ class MainActivity : ComponentActivity() {
         if (upcoming.isNotEmpty()) {
             body.put(ui.text("Upcoming",TITLE_MEDIUM,muted=true),22)
             upcoming.forEach { body.put(eventCard(it,true),10) }
+        }
+    }
+    private fun monthCell(cell:LinearLayout,day:LocalDate,ink:Int,marked:Boolean,entries:List<Event>):(Int)->Unit {
+        val badge=number(day.dayOfMonth.toString(),16,ink).apply {
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        cell.addView(badge,-1,dp(44))
+        val mark=if(marked) ui.colors.primary else null
+        val dots=DayMark(mark,cell.isSelected,entries.take(3).map { categoryColors[it.color] })
+        val plain=DayMark(mark,cell.isSelected,emptyList())
+        val gap=dp(2)
+        val strip=maxOf(dp(18),android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,15f,resources.displayMetrics).roundToInt())
+        val head=dp(36)
+        var capacity=-1
+        return { height ->
+            cell.layoutParams=cell.layoutParams.apply { this.height=height }
+            val slots=((height-head)/(strip+gap)).coerceIn(0,entries.size)
+            val detailed=height>=head+strip+gap
+            badge.layoutParams=badge.layoutParams.apply { this.height=if(detailed) head else height }
+            badge.background=if(detailed) plain else dots
+            if(capacity!=slots) {
+                capacity=slots
+                cell.removeViews(1,cell.childCount-1)
+                repeat(slots) { i ->
+                    val e=entries[i]
+                    val more=i==slots-1 && entries.size>slots
+                    val title=if(more) "+${entries.size-i}" else e.title
+                    val label=number(title,11,if(more) ui.colors.muted else ui.colors.surface).apply {
+                        includeFontPadding=false
+                        ellipsize=android.text.TextUtils.TruncateAt.END
+                        setPadding(gap,0,gap,0)
+                        if(!more) {
+                            background=android.graphics.drawable.ColorDrawable(categoryColors[e.color])
+                            setOnClickListener { editOccurrence(e) }
+                            contentDescription=e.title+", "+time(e.start)
+                        }
+                    }
+                    cell.addView(label,LinearLayout.LayoutParams(-1,strip).apply { setMargins(gap,0,gap,gap) })
+                }
+            }
         }
     }
     fun number(s:String,size:Int,ink:Int) = NativeText(this,ui.colors.pageControls,NativeTextStyle(sizeSp=size.toFloat(),weight=550)).apply {
@@ -495,9 +593,9 @@ class MainActivity : ComponentActivity() {
                 setTextColor(ui.colors.error)
             },6)
         }
-        val swatches=NativeSwatchGrid(this,ui.colors.settingsControls,swatchSizeDp=32f).apply {
+        val swatches=NativeSwatchGrid(this,ui.colors.settingsControls,swatchSizeDp=36f,fillEqualCells=true).apply {
             val options=categoryColors.mapIndexed { i,color ->
-                NativeSwatchChoice(i.toString(),categoryNames[i],color,ui.colors.surface)
+                NativeSwatchChoice(i.toString(),categoryNames[i],categoryTints[i],color)
             }
             bindSwatches(options,event.color.toString())
             categoryNames.forEachIndexed { i,name -> choiceView(i.toString())?.tag=name }

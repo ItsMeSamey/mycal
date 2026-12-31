@@ -8,7 +8,7 @@ Use daily, weekly, monthly or yearly schedules with an optional last date. Inval
 
 ## Android
 
-Switch between Month and Week. Swipe to move by one month or week. Pinch inward for Week and spread outward for Month. Tap the month to jump, then tap the year to browse years. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
+Switch between Month and Week. Swipe to move by one month or week. Pinch horizontally inward for Week and outward for Month. Spread vertically to expand the rows or pinch vertically to shrink them. Each view remembers its own height. Tap the month to jump, then tap the year to browse years. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
 
 [MyClock](https://github.com/ItsMeSamey/myclock) shows the next three events under Alarms. Install both apps signed with the same key. The read-only Android provider checks the signature and excludes notes. Tapping an event opens MyCal.
 

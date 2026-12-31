@@ -14,14 +14,14 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[36],qualifiers="en-rUS-w390dp-h844dp-xhdpi")
 class CalendarZoomTest {
-    private fun View.touch(action: Int, vararg positions: Int) {
+    private fun View.touch(action: Int, vararg positions: Int, y0: Int=200, y1: Int=200) {
         val properties = Array(positions.size) { i -> MotionEvent.PointerProperties().apply {
             id=i
             toolType=TOOL_TYPE_FINGER
         } }
         val coords = Array(positions.size) { i -> MotionEvent.PointerCoords().apply {
             x=positions[i].toFloat()
-            y=200f
+            y=if(i==0) y0.toFloat() else y1.toFloat()
         } }
         val index = if (action == ACTION_POINTER_DOWN || action == ACTION_POINTER_UP)
             positions.lastIndex shl ACTION_POINTER_INDEX_SHIFT else 0
@@ -93,6 +93,56 @@ class CalendarZoomTest {
             host.touch(ACTION_MOVE,350)
             host.touch(ACTION_UP,360)
             assertEquals(listOf(ACTION_DOWN,ACTION_UP,ACTION_DOWN,ACTION_MOVE,ACTION_UP),received)
+        }
+    }
+
+    @Test fun verticalPinchesResizeOnlyTheActiveViewAndPersist() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val a=controller.get()
+            for (week in listOf(false,true)) {
+                if (a.weekly!=week) a.changeView(week)
+                val date=a.date
+                val host=a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
+                fun scale() = if (week) a.weekScale else a.monthScale
+                val other = if (week) a.monthScale else a.weekScale
+                val initial = scale()
+                host.touch(ACTION_DOWN,180,y0=400)
+                host.touch(ACTION_POINTER_DOWN,180,420,y0=400,y1=800)
+                host.touch(ACTION_MOVE,180,420,y0=399,y1=801)
+                assertEquals(initial,scale(),.001f)
+                host.touch(ACTION_MOVE,180,420,y0=370,y1=830)
+                assertTrue(scale()>initial)
+                // Horizontal movement during a vertical pinch must not switch views.
+                val x = if (week) 600 else 260
+                host.touch(ACTION_MOVE,180,x,y0=400,y1=800)
+                assertEquals(initial,scale(),.01f)
+                host.touch(ACTION_MOVE,180,x,y0=370,y1=830)
+                host.touch(ACTION_POINTER_UP,180,x,y0=370,y1=830)
+                host.touch(ACTION_UP,180,y0=370)
+                assertEquals(week,a.weekly)
+                assertEquals(date,a.date)
+                assertEquals(other,if (week) a.monthScale else a.weekScale,.001f)
+            }
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            assertTrue(controller.get().monthScale>1f)
+            assertTrue(controller.get().weekScale>1f)
+        }
+    }
+
+    @Test fun horizontalPinchIgnoresVerticalDrift() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val a=controller.get()
+            val host=a.zoomHost()
+            val before=a.monthScale
+            host.touch(ACTION_DOWN,100)
+            host.touch(ACTION_POINTER_DOWN,100,500,y1=500)
+            host.touch(ACTION_MOVE,120,480,y1=500)
+            host.touch(ACTION_MOVE,120,480,y1=700)
+            assertFalse(a.weekly)
+            assertEquals(before,a.monthScale,.001f)
+            host.touch(ACTION_MOVE,200,400,y1=700)
+            assertTrue(a.weekly)
         }
     }
 }
