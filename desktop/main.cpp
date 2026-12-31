@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QPainter>
 #include <QFileDialog>
+#include <QMessageBox>
 #include <QTimer>
 #include <QSystemTrayIcon>
 #include <QTableWidget>
@@ -20,6 +21,7 @@
 #include <smallthingz/ui.hpp>
 #include <smallthingz/desktop_ui.hpp>
 #include "store.hpp"
+#include "prompts.hpp"
 #include "editor.hpp"
 #include "week.hpp"
 
@@ -37,10 +39,6 @@ static QString reminder(int m) {
     return (m%1440==0 ? QString::number(m/1440)+" d" :
             m%60==0 ? QString::number(m/60)+" h" : QString::number(m)+" min")+" before";
 }
-static QColor category(int index,const QPalette &p) {
-    static constexpr int hues[]={220,264,165,343,34};
-    return QColor::fromHsl(hues[qBound(0,index,4)],155,p.base().color().lightness()<128 ? 182 : 106);
-}
 
 class DayCell final : public QStyledItemDelegate {
 public:
@@ -51,40 +49,71 @@ public:
         const bool selected=o.state.testFlag(QStyle::State_Selected);
         const bool today=d==QDate::currentDate();
         p->save();
-        p->setClipRect(o.rect);
+        p->setClipRect(o.rect,Qt::IntersectClip);
         const auto &pal=o.palette;
-        p->fillRect(o.rect,pal.base());
-        QColor accent=pal.highlight().color();
-        if (selected || o.state.testFlag(QStyle::State_MouseOver)) {
-            QColor wash=accent;
-            wash.setAlpha(selected ? 42 : 16);
-            p->fillRect(o.rect,wash);
+        const auto base=pal.base().color(),ink=pal.text().color(),accent=pal.highlight().color();
+        const bool current=i.data(Qt::UserRole+2).toBool();
+        const bool weekend=!o.locale.weekdays().contains(Qt::DayOfWeek(d.dayOfWeek()));
+        auto paper=mix(base,ink,!current ? .045 : weekend ? .018 : 0.);
+        if(selected || o.state.testFlag(QStyle::State_MouseOver))
+            paper=mix(paper,accent,selected ? .09 : .045);
+        p->fillRect(o.rect,paper);
+        p->setPen(mix(base,ink,.12));
+        p->drawLine(o.rect.topRight(),o.rect.bottomRight());
+        p->drawLine(o.rect.bottomLeft(),o.rect.bottomRight());
+        if(selected) {
+            p->setBrush(Qt::NoBrush);
+            p->setPen(mix(base,accent,.7));
+            p->drawRect(o.rect.adjusted(0,0,-1,-1));
         }
-        if (selected) { p->setPen(accent); p->drawRect(o.rect.adjusted(0,0,-1,-1)); }
         auto font=o.font;
-        font.setBold(today || selected);
+        font.setWeight(current || today ? QFont::DemiBold : QFont::Normal);
         p->setFont(font);
+        // Match the row origin, height and overflow in Window::eventFilter.
         const int h=o.fontMetrics.height()+4;
-        QRect r=o.rect.adjusted(6,3,-5,0);
-        r.setHeight(h);
-        p->setPen(today ? accent : pal.color(i.data(Qt::UserRole+2).toBool() ? QPalette::Active : QPalette::Disabled,QPalette::Text));
-        p->drawText(r,Qt::AlignVCenter,QString::number(d.day()));
-        if(today) p->fillRect(QRect(r.left(),r.bottom(),h,2),accent);
-        p->setFont(o.font);
+        QRect r(o.rect.left()+4,o.rect.top()+3,o.rect.width()-9,h);
+        const QRect number(r.left(),r.top()-1,h+1,h+1);
+        if(selected || today) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(accent);
+            p->setBrush(selected ? accent : paper);
+            p->drawEllipse(number.adjusted(1,1,-1,-1));
+            p->setRenderHint(QPainter::Antialiasing,false);
+        }
+        p->setPen(selected ? pal.highlightedText().color() : today ? accent : mix(base,ink,current ? .94 : .52));
+        p->drawText(number,Qt::AlignCenter,QString::number(d.day()));
+        if(d.day()==1) {
+            const auto month=o.locale.standaloneMonthName(d.month(),QLocale::ShortFormat);
+            const auto rest=r.adjusted(h+6,0,-2,0);
+            p->setPen(mix(base,ink,.62));
+            if(p->fontMetrics().horizontalAdvance(month)<=rest.width())
+                p->drawText(rest,Qt::AlignVCenter|Qt::AlignLeft,month);
+        }
+        font.setWeight(QFont::Medium);
+        p->setFont(font);
         const int lines=qMax(0,(o.rect.height()-h-6)/h);
         for(int n=0;n<lines && n<list.size();++n) {
             r.translate(0,h);
             if(n==lines-1 && n+1<list.size()) {
-                p->setPen(pal.text().color());
-                p->drawText(r,Qt::AlignVCenter,QString("+%1").arg(list.size()-n));
+                font.setWeight(QFont::DemiBold);
+                p->setFont(font);
+                p->setPen(mix(ink,accent,.62));
+                const auto count=QString("+%1").arg(list.size()-n);
+                const auto more=count+" more";
+                const auto text=r.adjusted(5,0,0,0);
+                p->drawText(text,Qt::AlignVCenter|Qt::AlignLeft,
+                    p->fontMetrics().horizontalAdvance(more)<=text.width() ? more : count);
                 break;
             }
             const auto e=list[n].toObject();
-            const auto color=category(e["color"].toInt(),pal);
-            p->fillRect(QRect(r.left(),r.top()+3,3,h-6),color);
-            p->setPen(pal.text().color());
-            p->drawText(r.adjusted(7,0,0,0),Qt::AlignVCenter|Qt::TextSingleLine,
-                o.fontMetrics.elidedText(e["title"].toString(),Qt::ElideRight,r.width()-7));
+            const auto hue=category(e["color"].toInt(),pal);
+            const auto strip=r.adjusted(0,1,0,-1);
+            p->fillRect(strip,mix(base,hue,current ? .15 : .09));
+            p->fillRect(strip.left(),strip.top(),3,strip.height(),hue);
+            p->setPen(mix(ink,hue,.57));
+            const auto text=r.adjusted(7,0,-4,0);
+            p->drawText(text,Qt::AlignVCenter|Qt::AlignLeft|Qt::TextSingleLine,
+                p->fontMetrics().elidedText(e["title"].toString(),Qt::ElideRight,text.width()));
         }
         p->restore();
     }
@@ -197,9 +226,17 @@ public:
         split->setChildrenCollapsible(false);
         host->box()->addWidget(split,1);
         grid->setHorizontalHeader(new FlatHeader(grid));
+        auto weekdayFont=grid->font();
+        weekdayFont.setWeight(QFont::DemiBold);
+        grid->horizontalHeader()->setFont(weekdayFont);
+        grid->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+        grid->horizontalHeader()->setHighlightSections(false);
+        grid->horizontalHeader()->setMinimumSectionSize(grid->fontMetrics().horizontalAdvance("+9 more")+18);
         grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        grid->verticalHeader()->setMinimumSectionSize(2*(grid->fontMetrics().height()+4)+6);
         grid->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         grid->verticalHeader()->hide();
+        grid->setShowGrid(false);
         grid->setFrameShape(QFrame::NoFrame);
         grid->setSelectionMode(QAbstractItemView::SingleSelection);
         grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -357,21 +394,35 @@ public:
             event["end"]=start.addSecs(3600).toMSecsSinceEpoch();
         }
         auto result=editEvent(this,event);
-        if(!result) return;
-        try {
-            store.save(*result);
+        while(result) {
+            try {
+                store.save(*result);
+            } catch(const std::exception &e) {
+                const bool deleting=result->value("deleted").toBool();
+                if(confirmAction(this,deleting ? "Could not delete event" : "Could not save event",
+                                 result->value("title").toString(),deleting ? "Retry deletion" : "Retry save",
+                                 QString::fromUtf8(e.what()))) continue;
+                if(deleting) return;
+                result=editEvent(this,*result);
+                continue;
+            }
             if(!result->value("deleted").toBool() && (!recurring || expandEvents({*result},day,day).isEmpty())) day=at(*result,"start").date();
             refresh(true);
-        } catch(const std::exception &e) { QMessageBox::warning(this,"Save failed",e.what()); }
+            return;
+        }
     }
     void linkFolder() {
         auto path=prefs.value("folder").toString();
         if(!path.isEmpty()) {
-            if(QMessageBox::question(this,"Disconnect MySync?","Keep both copies and stop syncing?")!=QMessageBox::Yes) return;
+            if(!confirmAction(this,"Disconnect MySync?",
+                              "Syncing will stop. Your calendar and the files in this folder will stay in place.",
+                              "Disconnect",QDir::toNativeSeparators(path))) return;
             path.clear();
         } else {
             path=QFileDialog::getExistingDirectory(this,"Choose a private MySync folder");
-            if(path.isEmpty() || QMessageBox::question(this,"Link MySync","Merge all event history, including deleted events, with this folder?")!=QMessageBox::Yes) return;
+            if(path.isEmpty() || !confirmAction(this,"Link this folder to MySync?",
+                "MyCal will merge event history in both directions, including deletions. Anyone with folder access can read your events.",
+                "Link folder",QDir::toNativeSeparators(path))) return;
         }
         prefs.setValue("folder",path);
         refresh(true);
@@ -541,7 +592,7 @@ int main(int argc,char **argv) {
             dx=week->columnWidth(week->currentColumn())/3;
             for(int i=-1;i<=1;++i) if(week->eventAt(slot(18)+QPoint(i*dx,0))["title"]!=QString(QChar(66+i))) return 21;
             mode->setCurrentIndex(0);
-            QTimer::singleShot(0,[&]{
+            QTimer::singleShot(50,[&]{
                 auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 if(dialog) {
                     if(args.size()==3) dialog->grab().save(QFileInfo(args.last()).absolutePath()+"/MyCal-Editor.png");
@@ -550,7 +601,72 @@ int main(int argc,char **argv) {
             });
             auto saved=editEvent(&test,peer.series(copy.first()));
             if(!saved || saved->value("repeat")!="daily" || saved->value("until")!=standup["until"]) return 22;
-            return saved->value("title")==standup["title"] ? 0:5;
+            if(saved->value("title")!=standup["title"] || saved->value("start")!=standup["start"] ||
+               saved->value("end")!=standup["end"] || saved->value("reminder")!=standup["reminder"]) return 5;
+            auto capture=[&](QDialog *dialog,QString name) {
+                if(args.size()==3) dialog->grab().save(QFileInfo(args.last()).absolutePath()+"/"+name+".png");
+            };
+            bool valid=false;
+            QTimer::singleShot(50,[&]{
+                auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if(!dialog) return;
+                auto *title=dialog->findChild<QLineEdit*>("title");
+                auto *save=dialog->findChild<QPushButton*>("save");
+                auto *time=dialog->findChild<QTimeEdit*>("Start time");
+                auto *end=dialog->findChild<QTimeEdit*>("End time");
+                auto *reminder=dialog->findChild<QComboBox*>("Reminder");
+                auto *minutes=dialog->findChild<QSpinBox*>();
+                if(!title || !save || !time || !end || !reminder || !minutes ||
+                   save->isEnabled() || minutes->isVisible()) return dialog->reject();
+                title->setText("Product planning with the design and engineering teams");
+                title->setCursorPosition(0);
+                dialog->resize(420,dialog->minimumSizeHint().height());
+                time->setTime(QTime(23,30));
+                if(end->time()!=QTime(0,30)) return dialog->reject();
+                reminder->setCurrentIndex(reminder->count()-1);
+                minutes->setValue(25);
+                auto *colors=dialog->findChild<QButtonGroup*>();
+                colors->button(3)->click();
+                dialog->layout()->activate();
+                capture(dialog,"MyCal-Narrow");
+                auto *repeat=dialog->findChild<QComboBox*>("Repeat");
+                repeat->setCurrentIndex(1);
+                dialog->findChild<QComboBox*>("Series end")->setCurrentIndex(1);
+                dialog->layout()->activate();
+                capture(dialog,"MyCal-Narrow-Series");
+                repeat->setCurrentIndex(0);
+                if(!minutes->isVisible() || !save->isEnabled()) return dialog->reject();
+                valid=true;
+                save->click();
+            });
+            auto draft=sample(day,9,"",1);
+            auto created=editEvent(&test,draft);
+            if(!valid || !created || created->value("color")!=3 || created->value("reminder")!=25 ||
+               at(*created,"end").date()!=day.addDays(1)) return 23;
+            QTimer::singleShot(50,[&]{
+                if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                    capture(dialog,"MyCal-Confirm");
+                    dialog->reject();
+                }
+            });
+            if(confirmAction(&test,"Delete series?","All occurrences will be deleted.","Delete series","Standup",true)) return 24;
+            if(qgetenv("TZ")=="America/New_York") {
+                auto changeStart=[&](QDate date,QTime time) {
+                    QTimer::singleShot(50,[time]{
+                        auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        dialog->findChild<QTimeEdit*>("Start time")->setTime(time);
+                        auto *save=dialog->findChild<QPushButton*>("save");
+                        if(save->isEnabled()) save->click();
+                        else dialog->reject();
+                    });
+                    return editEvent(&test,sample(date,0,"DST",0));
+                };
+                if(changeStart({2026,3,8},{2,30})) return 25;
+                auto fall=changeStart({2026,11,1},{1,30});
+                if(!fall || at(*fall,"start").secsTo(at(*fall,"end"))!=3600 ||
+                   at(*fall,"end").time()!=QTime(1,30)) return 26;
+            }
+            return 0;
         }
         Window w(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
         w.show();
