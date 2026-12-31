@@ -23,6 +23,7 @@
 #include "store.hpp"
 #include "prompts.hpp"
 #include "editor.hpp"
+#include "launcher.hpp"
 #include "week.hpp"
 
 using namespace smallthingz;
@@ -141,7 +142,6 @@ public:
     explicit Window(const QString &path):store(path),prefs(path+"/settings.ini",QSettings::IniFormat) {
         setWindowTitle("MyCal");
         resize(1080,680);
-        setWindowIcon(systemIcon(*this,"view-calendar",QStyle::SP_FileDialogDetailedView));
         auto *host=new Panel(Surface::Content);
         host->box()->setContentsMargins(0,0,0,0);
         host->box()->setSpacing(0);
@@ -477,6 +477,8 @@ static QJsonObject sample(QDate day,int hour,QString title,int color) {
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setApplicationName("MyCal");
+    app.setWindowIcon(calendarIcon());
+    app.setDesktopFileName("dev.mycal.MyCal");
     auto type=app.font();
     if(type.pointSizeF()>0 && type.pointSizeF()<10) type.setPointSizeF(10);
     app.setFont(type);

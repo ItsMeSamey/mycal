@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     var syncFailed = false
     var undo: Event? = null
     private var picker: DropdownGroup? = null
-    private val fields=mutableListOf<DropdownField<*>>()
+    private val fields=mutableListOf<AutoCloseable>()
     private val back by lazy { onBackPressedDispatcher.addCallback(this,false) {
         if (picker?.isExpanded == true) picker?.dismiss() else closePanel()
     } }
@@ -66,8 +66,9 @@ class MainActivity : ComponentActivity() {
     fun dp(n: Int) = (resources.displayMetrics.density*n).roundToInt()
     fun time(ms: Long) = android.text.format.DateFormat.getTimeFormat(this).format(Date(ms))
     private val categoryNames = listOf("Blue","Lavender","Mint","Rose","Amber")
+    private val themeMode get() = NativeThemeMode.valueOf(getPreferences(MODE_PRIVATE).getString("theme","SYSTEM")!!)
     internal val categoryColors by lazy {
-        val dark=NativeThemeMode.SYSTEM.isDark(resources.configuration)
+        val dark= themeMode.isDark(resources.configuration)
         listOf(220f,264f,165f,343f,34f).map {
             androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(it,.62f,if(dark) .74f else .42f))
         }
@@ -79,7 +80,6 @@ class MainActivity : ComponentActivity() {
     fun command(label: String, filled: Boolean=false, action: ()->Unit) = with(ui) { (::button)(label,filled,true,action) }
     fun icon(g: Icon, label: String, action: ()->Unit) = ui.action(g,label,click=action).apply {
         accessibilityAction.tag=label
-        bindStyle(ui.appearance.toolbars.action.copy(sizeDp=48f,glyphDp=if (g==Icon.Add) 34f else 24f))
     }
     fun closePanel() {
         currentFocus?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken,0) }
@@ -171,9 +171,7 @@ class MainActivity : ComponentActivity() {
         release()
         nowColumn=null
         renderedDay=LocalDate.now()
-        val mode=NativeThemeMode.SYSTEM
-        val appearance=NativeUiAppearance(colorScheme=NativeColorScheme)
-        ui=ScreenControls(this,mode,ControlTheme.resolve(this,mode,appearance))
+        ui=ScreenControls(this,themeMode)
         back.isEnabled=settings || draft!=null
         val root=column()
         val body=column().apply { setPadding(dp(16),dp(4),dp(16),dp(32)) }
@@ -461,29 +459,19 @@ class MainActivity : ComponentActivity() {
                 setTextColor(ui.colors.error)
             },6)
         }
-        val swatches=row()
-        val marks=categoryColors.mapIndexed { i,color ->
-            val mark=number(if(i==event.color) "✓" else "",18,ui.colors.surface).apply {
-                background=RoundMark(color)
-                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val swatches=NativeSwatchGrid(this,ui.colors.settingsControls,swatchSizeDp=32f).apply {
+            val options=categoryColors.mapIndexed { i,color ->
+                NativeSwatchChoice(i.toString(),categoryNames[i],color,ui.colors.surface)
             }
-            swatches.flex(FrameLayout(this).apply {
-                tag=categoryNames[i]
-                contentDescription=categoryNames[i]
-                isSelected=i==event.color
-                addView(mark,FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER))
-            },dp(48))
-            mark
-        }
-        marks.indices.forEach { i ->
-            swatches.getChildAt(i).setOnClickListener {
-                draft=draft?.copy(color=i)
-                marks.forEachIndexed { j,mark ->
-                    swatches.getChildAt(j).isSelected=i==j
-                    mark.text=if(i==j) "✓" else ""
-                }
+            bindSwatches(options,event.color.toString())
+            categoryNames.forEachIndexed { i,name -> choiceView(i.toString())?.tag=name }
+            onSelectionRequest={ id ->
+                draft=draft?.copy(color=id.toInt())
+                bindSwatches(options,id)
+                true
             }
         }
+        fields.add(swatches)
         body.put(swatches,6)
         body.put(ui.field("Notes").apply {
             tag="Notes"
@@ -504,6 +492,10 @@ class MainActivity : ComponentActivity() {
     private fun preferences(bar:LinearLayout,body:LinearLayout) {
         bar.addView(icon(Icon.ArrowBack,"Back",::closePanel))
         bar.flex(ui.text("Settings",HEADLINE_SMALL))
+        body.put(ui.themeSelector({ themeMode }) { mode ->
+            getPreferences(MODE_PRIVATE).edit().putString("theme",mode.name).apply()
+            body.post { recreate() }
+        },6)
         val linked=folder.uri!=null
         val status=when {
             syncFailed -> "Folder unavailable"

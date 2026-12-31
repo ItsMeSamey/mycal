@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>MyCal</title>
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#a5d3f6"/>
+      <stop offset="1" stop-color="#559ad4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#page)" d="M6 11H58V57H6Z"/>
+  <path fill="#245b91" d="M6 21H58V25H6Z M16 5H22V17H16Z M42 5H48V17H42Z
+    M13 31H21V38H13Z M28 31H36V38H28Z M43 31H51V38H43Z
+    M13 44H21V51H13Z M28 44H36V51H28Z M43 44H51V51H43Z"/>
+</svg>

@@ -4,7 +4,7 @@
  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
  <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
  <permission android:name="dev.mycal.permission.READ_EVENTS" android:protectionLevel="signature"/>
- <application android:theme="@style/CalTheme" android:label="MyCal" android:icon="@drawable/ic_calendar" android:allowBackup="false">
+ <application android:theme="@style/CalTheme" android:label="MyCal" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false">
   <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
    <intent-filter>
     <action android:name="android.intent.action.MAIN"/>

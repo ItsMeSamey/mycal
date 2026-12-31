@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MyCal
+GenericName=Calendar
+Comment=Manage events and reminders
+Exec=MyCal
+Icon=mycal
+Terminal=false
+Categories=Office;Calendar;
+Keywords=Agenda;Events;Reminders;
+StartupWMClass=MyCal

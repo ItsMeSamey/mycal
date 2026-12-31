@@ -12,6 +12,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import smallthingz.ui.common.ControlTheme
 import java.io.File
 import java.time.LocalDate
 
@@ -25,6 +26,7 @@ class CalendarTest {
     private fun checkCalendar(name:String,w:Int,h:Int) {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
             val a=c.get()
+            assertEquals(ControlTheme.resolve(a).palette,a.ui.colors)
             fun capture(id:Int) {
                 val v=a.window.decorView
                 v.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY))

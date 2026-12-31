@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="@color/reverb_brand_surface_accent"
+        android:pathData="M29,47 V43 Q29,34 38,34 H70 Q79,34 79,43 V47 Z"/>
+    <path android:strokeColor="@android:color/white" android:strokeLineCap="round" android:strokeWidth="6"
+        android:pathData="M42,29 V39 M66,29 V39"/>
+    <path android:fillColor="@android:color/white" android:fillType="evenOdd"
+        android:pathData="M29,51 H79 V69 Q79,78 70,78 H38 Q29,78 29,69 Z
+                          M37,56 h8 v6 h-8 Z M50,56 h8 v6 h-8 Z M63,56 h8 v6 h-8 Z
+                          M37,67 h8 v6 h-8 Z M50,67 h8 v6 h-8 Z M63,67 h8 v6 h-8 Z"/>
+</vector>
