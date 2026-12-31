@@ -31,7 +31,7 @@ internal fun MainActivity.zoomHost(): FrameLayout = object : FrameLayout(this) {
             lastY = y
             scaleCalendar(factor,(e.y+e.getY(1))*.5f)
         } else if (pinch == Pinch.HORIZONTAL) {
-            val travel = if (weekly) dx else -dx
+            val travel = if (weekly) -dx else dx
             if (travel >= maxOf(dp(28).toFloat(),startX * .18f)) {
                 pinch = Pinch.FINISHED
                 changeView(!weekly)

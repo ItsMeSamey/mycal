@@ -82,8 +82,11 @@ class CalendarTest {
             listOf(2,4,6,10,11,15,17,18,23,26,27).forEach { a.store.save(event(it,10,listOf("Gym","Studio","Run","Coffee","Lab")[it%5],it%5)) }
             a.render()
             capture(0)
+            fun badgeSize()=(a.window.decorView.findViewWithTag<android.view.ViewGroup>(date.toString()).getChildAt(0) as android.widget.TextView).textSize
+            val compactSize=badgeSize()
             a.scaleCalendar(4f,h/2f)
             capture(3)
+            assertTrue(badgeSize()<compactSize*.75f)
             val cell=a.window.decorView.findViewWithTag<android.view.ViewGroup>(date.toString())
             assertTrue(cell.childCount>=2)
             assertEquals(first.title,(cell.getChildAt(1) as android.widget.TextView).text.toString())
@@ -103,8 +106,8 @@ class CalendarTest {
             assertEquals(10,a.date.monthValue)
             tap("Previous month")
             assertEquals(date,a.date)
-            tap("Settings")
-            capture(2)
+            for (removed in listOf("Settings","Month","Week","Choose folder"))
+                assertNull(a.window.decorView.findViewWithTag<View>(removed))
         }
     }
 }

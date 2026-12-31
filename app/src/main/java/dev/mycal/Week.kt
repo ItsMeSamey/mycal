@@ -2,6 +2,7 @@ package dev.mycal
 
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -23,6 +24,50 @@ private class Slice(val event:Event,val start:Int,val end:Int) {
     var bottom=0
     var lane=0
     var lanes=1
+}
+
+// Foreground keeps the marker above event blocks, including during pinch zoom.
+private fun MainActivity.showNow(grid:LinearLayout, today:LocalDate, index:Int, full:Boolean) {
+    val palette=ui.colors
+    val format=DateTimeFormatter.ofPattern(if(full) "HH:mm" else "h:mma",resources.configuration.locales[0])
+    val pen=Paint(number("",12,palette.onError).paint).apply {
+        textAlign=Paint.Align.CENTER
+        textSize=minOf(textSize,dp(12).toFloat())
+    }
+    val half=dp(10).toFloat()
+    val radius=dp(5).toFloat()
+    val stroke=maxOf(1f,resources.displayMetrics.density*.6f)
+    grid.foreground=object:Drawable() {
+        override fun draw(canvas:Canvas) {
+            val now=LocalDateTime.now()
+            if(now.toLocalDate()!=today || grid.height==0) return
+            val hour=grid.height/24f
+            val y=(now.hour+now.minute/60f)*hour
+            val gutter=grid.getChildAt(0).width.toFloat()
+            val dot=grid.getChildAt(index+1).left.toFloat()+radius
+            val center=y.coerceIn(half,grid.height-half)
+            // Mask the complete hour label when the minute badge overlaps it.
+            pen.color=palette.surface
+            for(h in now.hour..minOf(23,now.hour+1)) {
+                val labelY=maxOf(half,h*hour)
+                if(kotlin.math.abs(center-labelY)<2*half)
+                    canvas.drawRect(0f,labelY-half,gutter,labelY+half,pen)
+            }
+            pen.color=palette.error
+            canvas.drawRect(gutter,y-stroke,grid.width.toFloat(),y+stroke,pen)
+            canvas.drawCircle(dot,y,radius,pen)
+            canvas.drawRoundRect(0f,center-half,gutter,center+half,radius,radius,pen)
+            pen.color=palette.onError
+            val label=now.format(format)
+            pen.textScaleX=1f
+            pen.textScaleX=minOf(1f,(gutter-4*stroke)/pen.measureText(label))
+            canvas.drawText(label,gutter/2f,center-(pen.ascent()+pen.descent())/2f,pen)
+        }
+        override fun setAlpha(alpha:Int) {}
+        override fun setColorFilter(filter:ColorFilter?) {}
+        @Deprecated("Android") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    }
+    nowColumn=grid
 }
 
 private val MainActivity.hourHeight get() =
@@ -81,7 +126,7 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     val events=store.events().inWindow(begin,end)
     var hour=hourHeight
     val resize=mutableListOf<()->Unit>()
-    val gutter=dp(36)
+    val gutter=dp(44)
     val edge=dp(8)
     val palette=ui.colors
     val names=row().apply { setPadding(edge,0,edge,dp(4)) }
@@ -89,9 +134,13 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     names.layoutDirection=View.LAYOUT_DIRECTION_LTR
     val rail=FrameLayout(this)
     val full=android.text.format.DateFormat.is24HourFormat(this)
+    val hourFormat=DateTimeFormatter.ofPattern(if(full) "HH:mm" else "h a",locale)
     for(h in 0..23) {
-        val label=if(full) "%02d".format(h) else "${(h+11)%12+1}" + if(h<12) "a" else "p"
-        rail.addView(number(label,11,palette.muted),FrameLayout.LayoutParams(-1,dp(20)).apply { topMargin=h*hour })
+        val label=LocalTime.of(h,0).format(hourFormat)
+        rail.addView(number(label,11,palette.muted).apply {
+            if(h>0) translationY=-dp(10).toFloat()
+            setAutoSizeTextTypeUniformWithConfiguration(8,11,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        },FrameLayout.LayoutParams(-1,dp(20)).apply { topMargin=h*hour })
     }
     names.addView(View(this),gutter,1)
     table.addView(rail,gutter,hour*24)
@@ -113,10 +162,28 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
             contentDescription=day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d",locale))
             val weekday=day.dayOfWeek.getDisplayName(if(chosen) TextStyle.SHORT else TextStyle.NARROW,locale)
             addView(number(weekday,12,ink),-1,dp(20))
-            addView(number(day.dayOfMonth.toString(),16,if(chosen) palette.onPrimary else ink).apply {
+            val badge=number(day.dayOfMonth.toString(),16,if(chosen) palette.onPrimary else ink).apply {
                 if(chosen) background=RoundMark(palette.primary)
-            },LinearLayout.LayoutParams(if(chosen) dp(34) else -1,dp(30)).apply { gravity=Gravity.CENTER })
-            setOnClickListener { date=day; render() }
+            }
+            fun sizeBadge() {
+                val scale=1f-((weekScale-1f)/1.5f).coerceIn(0f,1f)*.31f
+                badge.scaleX=scale
+                badge.scaleY=scale
+            }
+            sizeBadge()
+            resize.add { sizeBadge() }
+            addView(badge,LinearLayout.LayoutParams(if(chosen) dp(30) else -1,dp(30)).apply { gravity=Gravity.CENTER })
+            setOnClickListener {
+                if(day==date) return@setOnClickListener
+                weekOffset=scroll.scrollY
+                date=day
+                render()
+                window.decorView.findViewWithTag<View>(day.toString())?.apply {
+                    scaleX=.86f
+                    scaleY=.86f
+                    animate().scaleX(1f).scaleY(1f).setDuration(170).start()
+                }
+            }
         },LinearLayout.LayoutParams(0,-2,weight))
         val items=slices(day,events)
         arrange(items,hour)
@@ -126,14 +193,9 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
             override fun onDraw(c:Canvas) {
                 if(chosen) c.drawColor(ColorUtils.setAlphaComponent(palette.primary,14))
                 line.color=palette.outlineVariant
-                line.alpha=120
+                line.alpha=86
                 for(h in 0..23) c.drawLine(0f,(h*hour).toFloat(),width.toFloat(),(h*hour).toFloat(),line)
                 c.drawLine(0f,0f,0f,height.toFloat(),line)
-                if(day==today) {
-                    val y=LocalTime.now().toSecondOfDay()*hour/3600f
-                    line.color=palette.error
-                    c.drawRect(0f,y,width.toFloat(),y+dp(2),line)
-                }
             }
             override fun onMeasure(w:Int,h:Int) {
                 val span=MeasureSpec.getSize(w)
@@ -194,9 +256,9 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
                 if(label.maxLines!=lines) label.maxLines=lines
             }
         }
-        if(day==today) nowColumn=column
         table.addView(column,LinearLayout.LayoutParams(0,24*hour,weight))
     }
+    if(today in days) showNow(table,today,days.indexOf(today),full)
     body.setPadding(edge,0,edge,dp(12))
     body.put(table)
     val first=events.firstOrNull { it.on(date) }?.let { maxOf(it.start,date.begin()) }
@@ -205,7 +267,7 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
         first==null -> if(today==date) LocalTime.now().hour-2 else 8
         else -> first.local().hour-1
     }
-    val offset=weekOffset ?: maxOf(0,preferred)*hour
+    val offset=weekOffset ?: maxOf(0,preferred*hour-dp(12))
     scroll.tag="Week scroll"
     // Several pinch samples may arrive before the next layout. Keep their subpixel
     // offset and apply it only once the resized content has its new scroll range.

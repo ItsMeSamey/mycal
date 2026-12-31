@@ -21,6 +21,40 @@ import java.time.ZoneId
 @Config(sdk=[36],qualifiers="en-rUS-w390dp-h844dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WeekTest {
+    @Test fun nowMarkerSpansCurrentWeekAndTracksZoom() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val a=controller.get()
+            a.weekly=true
+            a.date=LocalDate.now()
+            a.render()
+            val root=a.window.decorView
+            val table=root.findViewWithTag<android.view.ViewGroup>("Week grid")
+            assertSame(table,a.nowColumn)
+            fun checkMarker() {
+                root.measure(MeasureSpec.makeMeasureSpec(780,MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(1688,MeasureSpec.EXACTLY))
+                root.layout(0,0,780,1688)
+                val now=java.time.LocalTime.now()
+                val y=((now.hour*60+now.minute)*table.height)/1440
+                val image=Bitmap.createBitmap(table.width,table.height,Bitmap.Config.ARGB_8888)
+                table.foreground!!.draw(Canvas(image))
+                val gutter=table.getChildAt(0).width
+                assertEquals(a.ui.colors.error,image.getPixel(gutter+1,y))
+                assertEquals(a.ui.colors.error,image.getPixel(table.width-1,y))
+                val day=table.findViewWithTag<View>("Slot ${a.date} 0").parent as View
+                val dotY=if(y<a.dp(4)) y+a.dp(3) else y-a.dp(3)
+                assertEquals(a.ui.colors.error,image.getPixel(day.left+a.dp(5),dotY))
+                image.recycle()
+            }
+            checkMarker()
+            a.scaleCalendar(1.5f,700f)
+            checkMarker()
+            a.move(1)
+            assertNull(a.nowColumn)
+            assertNull(root.findViewWithTag<View>("Week grid").foreground)
+        }
+    }
+
     @Test fun midnightClippingAndShortEvents() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val a=controller.get()
@@ -47,7 +81,7 @@ class WeekTest {
     }
     @Test fun choiceSurvivesRelaunch() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
-            assertTrue(c.get().window.decorView.findViewWithTag<View>("Week").performClick())
+            c.get().changeView(true)
         }
         Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
             assertTrue(c.get().weekly)
@@ -81,7 +115,7 @@ class WeekTest {
             a.render()
             fun find(tag:String)=requireNotNull(root.findViewWithTag<View>(tag)) { tag }
             fun tap(tag:String) { assertTrue(find(tag).performClick()) }
-            tap("Week")
+            a.changeView(true)
             root.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY))
             root.layout(0,0,w,h)
             val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
@@ -114,7 +148,7 @@ class WeekTest {
             (find("Title") as EditText).setText("Dinner")
             tap("Save")
             assertTrue(a.store.events().any { it.title=="Dinner" })
-            tap("Month")
+            a.changeView(false)
             assertFalse(a.weekly)
             assertEquals(day,a.date)
         }

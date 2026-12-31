@@ -32,6 +32,11 @@ class TimeControlTest {
         val hour = view.findViewWithTag<NativeDurationWheelView>("Hour")
         assertEquals("Hour, 12", hour.contentDescription)
         val period = view.findViewWithTag<NativeSegmentedChoice>("Period")
+        val am = period.choiceView("0")!!
+        val pm = period.choiceView("1")!!
+        assertEquals(am.left, pm.left)
+        assertEquals(am.bottom, pm.top)
+        assertTrue(am.height > 0 && pm.height > 0)
         assertEquals("0", period.selectedId)
         assertTrue(period.choiceView("1")!!.performClick())
         assertEquals("1", period.selectedId)
@@ -39,6 +44,14 @@ class TimeControlTest {
         assertTrue(view.findViewWithTag<View>("Done").performClick())
         assertEquals(ZonedDateTime.parse("2028-03-01T12:15Z"), saved.single())
     }
+
+    @Test fun autumnOverlapPreservesLaterOffset() =
+        checkTime("12", "2026-11-01T01:10-05:00[America/New_York]") { view, saved ->
+            val minute = view.findViewWithTag<NativeDurationWheelView>("Minute")
+            minute.onDurationChanged!!(40 * 60)
+            assertTrue(view.findViewWithTag<View>("Done").performClick())
+            assertEquals(ZonedDateTime.parse("2026-11-01T01:40-05:00[America/New_York]"), saved.single())
+        }
 
     @Test fun fullDayNoKeyboardAndOnlyDoneCommits() = checkTime("24", "2028-03-01T00:00Z") { view, saved ->
         assertNull(view.findViewWithTag<View>("Period"))

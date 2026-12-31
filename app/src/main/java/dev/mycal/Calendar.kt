@@ -10,7 +10,6 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.core.widget.doAfterTextChanged
 import androidx.activity.addCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import smallthingz.ui.common.*
 import smallthingz.ui.components.*
 import smallthingz.ui.icons.MaterialRoundedIcon as Icon
@@ -59,8 +58,6 @@ class MainActivity : ComponentActivity() {
     internal var nowColumn: View? = null
     private var renderedDay = LocalDate.now()
     var draft: Event? = null
-    var settings = false
-    var syncFailed = false
     var undo: Event? = null
     private var picker: DropdownGroup? = null
     private val fields=mutableListOf<AutoCloseable>()
@@ -71,7 +68,7 @@ class MainActivity : ComponentActivity() {
     private var visible = false
     private val refresh = object : Runnable {
         override fun run() {
-            if (!settings && draft==null && LocalDate.now()!=renderedDay) render()
+            if (draft==null && LocalDate.now()!=renderedDay) render()
             nowColumn?.invalidate()
             sync()
             tasks.postDelayed(this,60000-System.currentTimeMillis()%60000)
@@ -80,7 +77,7 @@ class MainActivity : ComponentActivity() {
     fun dp(n: Int) = (resources.displayMetrics.density*n).roundToInt()
     fun time(ms: Long) = android.text.format.DateFormat.getTimeFormat(this).format(Date(ms))
     private val categoryNames = listOf("Blue","Lavender","Mint","Rose","Amber")
-    private val themeMode get() = NativeThemeMode.valueOf(getPreferences(MODE_PRIVATE).getString("theme","SYSTEM")!!)
+    private val themeMode = NativeThemeMode.SYSTEM
     private val darkEvents by lazy { themeMode.isDark(resources.configuration) }
     internal val categoryColors by lazy {
         fun tone(hue: Float, saturation: Float, light: Float, dark: Float) =
@@ -102,27 +99,17 @@ class MainActivity : ComponentActivity() {
     }
     fun closePanel() {
         currentFocus?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken,0) }
-        settings=false
         draft=null
         render()
     }
-    fun sync(done: (() -> Unit)? = null) {
+    private fun sync() {
         val tree=folder.uri ?: return
         val before=store.events()
-        folder.sync { ok -> runOnUiThread {
+        folder.sync { _ -> runOnUiThread {
             if (folder.uri!=tree || isDestroyed) return@runOnUiThread
-            val changed=syncFailed == ok || before!=store.events()
-            syncFailed=!ok
+            val changed=before!=store.events()
             if (visible && changed && draft==null) render()
-            done?.invoke()
         } }
-    }
-    val chooseFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree!=null) {
-            syncFailed=runCatching { folder.link(tree) }.isFailure
-            render()
-            if (!syncFailed) sync()
-        }
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -133,7 +120,6 @@ class MainActivity : ComponentActivity() {
             date=LocalDate.ofEpochDay(state.getLong("date"))
             weekly=state.getBoolean("weekly")
             weekOffset=state.getInt("weekOffset",-1).takeIf { it>=0 }
-            settings=state.getBoolean("settings")
             @Suppress("DEPRECATION")
             draft=state.getSerializable("draft") as? Event
         } else {
@@ -152,7 +138,6 @@ class MainActivity : ComponentActivity() {
         date=occurrence.start.local().toLocalDate()
         focusWeekEvent(occurrence.start)
         draft=event
-        settings=false
     }
     internal fun editOccurrence(occurrence:Event) {
         draft=store.events().firstOrNull { it.id==occurrence.id } ?: return
@@ -165,7 +150,6 @@ class MainActivity : ComponentActivity() {
         out.putBoolean("weekly",weekly)
         out.putInt("weekOffset",weekOffset ?: -1)
         out.putSerializable("draft",draft)
-        out.putBoolean("settings",settings)
         super.onSaveInstanceState(out)
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<String>,grantResults:IntArray) {
@@ -197,34 +181,26 @@ class MainActivity : ComponentActivity() {
         resizeMonth=null
         renderedDay=LocalDate.now()
         ui=ScreenControls(this,themeMode)
-        back.isEnabled=settings || draft!=null
+        back.isEnabled=draft!=null
         val root=column()
         val body=column().apply { setPadding(dp(16),dp(4),dp(16),dp(32)) }
         val toolbar=row().apply { setPaddingRelative(dp(12),dp(8),dp(10),dp(8)) }
         root.put(toolbar)
-        undo?.takeIf { !settings && draft==null }?.let { event ->
+        undo?.takeIf { draft==null }?.let { event ->
             root.put(ui.row(if(event.repeat==null) "Event deleted" else "Series deleted",accessory=command("Undo") {
                 store.save(event); undo=null; render(); sync()
             }.apply { tag="Undo" }))
         }
         val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
-        when {
-            settings -> preferences(toolbar,body)
-            draft!=null -> edit(toolbar,body,draft!!)
-            else -> {
-                calendarBar(toolbar)
-                if(weekly) week(root,body,scroll) else month(body,scroll)
-            }
+        if (draft!=null) edit(toolbar,body,draft!!) else {
+            calendarBar(toolbar)
+            if(weekly) week(root,body,scroll) else month(body,scroll)
         }
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val outer=if (!settings && draft==null) zoomHost() else FrameLayout(this)
+        val outer=if (draft==null) zoomHost() else FrameLayout(this)
         outer.addView(root,FrameLayout.LayoutParams(if(resources.configuration.screenWidthDp>720) dp(720) else -1,-1,Gravity.CENTER_HORIZONTAL))
+        transitionTo(outer,direction)
         ui.install(outer)
-        if (direction!=0) {
-            body.translationX=dp(44)*direction.toFloat()
-            body.alpha=.45f
-            body.animate().translationX(0f).alpha(1f).setDuration(180).start()
-        }
     }
     internal fun changeView(week:Boolean) {
         if (week==weekly) return
@@ -249,32 +225,28 @@ class MainActivity : ComponentActivity() {
         bar.flex(column().apply {
             setPadding(dp(8),0,0,0)
             put(ui.text(date.year.toString(),LABEL_LARGE,muted=true))
-            val compact=resources.configuration.screenWidthDp<380
+            val compact=resources.configuration.screenWidthDp<320
             val from=date.with(WeekFields.of(locale).dayOfWeek(),1)
             val to=from.plusDays(6)
             val crosses=weekly && from.month!=to.month
             val fmt=DateTimeFormatter.ofPattern(if(compact || crosses) "MMM" else "MMMM",locale)
             val month=if(crosses) "${from.format(fmt)} / ${to.format(fmt)}" else date.format(fmt)
-            put(ui.text(month,if(crosses) TITLE_MEDIUM else if(compact) HEADLINE_SMALL else HEADLINE_MEDIUM))
+            put(ui.text(month,if(crosses || compact) HEADLINE_SMALL else HEADLINE_MEDIUM))
             contentDescription="Choose date"
             tag="Choose date"
+            androidx.core.view.ViewCompat.addAccessibilityAction(this,if (weekly) "Show month" else "Show week") { _,_ ->
+                changeView(!weekly)
+                true
+            }
             setOnClickListener { pickDate(date,true) { date=it; weekOffset=null; render() } }
         })
-        val mode=if(weekly) "Month" else "Week"
-        bar.addView(command(mode) {
-            changeView(!weekly)
-        }.apply {
-            tag=mode
-            contentDescription="Show ${mode.lowercase()} view"
-        },LinearLayout.LayoutParams(-2,-2).apply { marginEnd=dp(if(resources.configuration.screenWidthDp<360) 6 else 16) })
-        bar.addView(icon(Icon.Settings,"Settings") { settings=true; render() })
         bar.addView(icon(Icon.Add,"Add event",::create))
     }
     internal fun swipeGrid(): LinearLayout = object : LinearLayout(this) {
-            private val rule=Paint().apply { color=ui.colors.outlineVariant; strokeWidth=maxOf(1f,dp(1)*.55f) }
+            private val rule=Paint().apply { color=ui.colors.outlineVariant; strokeWidth=0f }
             override fun dispatchDraw(canvas:Canvas) {
                 if (orientation==VERTICAL && monthScale>1f) {
-                    rule.alpha=(minOf(1f,monthScale-1f)*130).roundToInt()
+                    rule.alpha=(minOf(1f,monthScale-1f)*100).roundToInt()
                     for (i in 3 until childCount) {
                         val y=getChildAt(i).top.toFloat()
                         canvas.drawLine(paddingLeft.toFloat(),y,(width-paddingRight).toFloat(),y,rule)
@@ -348,7 +320,11 @@ class MainActivity : ComponentActivity() {
                 cells+=monthCell(cell,d,ink,selected || d==today,entries)
             }
         }) }
-        body.put(ui.group(grid))
+        body.put(ui.group(grid).apply {
+            val border=ui.colors.border
+            setPaletteImmediately(ui.appearance.groupSurfaces.settingsGroup.fillColor(ui.colors),
+                androidx.core.graphics.ColorUtils.setAlphaComponent(border,Color.alpha(border)*2/3))
+        })
         val compact=dp(if(resources.configuration.screenHeightDp<740) 44 else 50)
         var previous=0
         fun resize() {
@@ -388,10 +364,13 @@ class MainActivity : ComponentActivity() {
         val plain=DayMark(mark,cell.isSelected,emptyList())
         val gap=dp(2)
         val strip=maxOf(dp(18),android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,15f,resources.displayMetrics).roundToInt())
-        val head=dp(36)
+        val textUnit=android.util.TypedValue.COMPLEX_UNIT_SP
         var capacity=-1
         return { height ->
             cell.layoutParams=cell.layoutParams.apply { this.height=height }
+            val zoom=((monthScale-1f)*.5f).coerceIn(0f,1f)
+            badge.setTextSize(textUnit,16f-5f*zoom)
+            val head=(dp(36)-dp(12)*zoom).roundToInt()
             val slots=((height-head)/(strip+gap)).coerceIn(0,entries.size)
             val detailed=height>=head+strip+gap
             badge.layoutParams=badge.layoutParams.apply { this.height=if(detailed) head else height }
@@ -481,7 +460,7 @@ class MainActivity : ComponentActivity() {
             ink?.let {
                 paint.color=it
                 paint.style=if(filled) Paint.Style.FILL else Paint.Style.STROKE
-                paint.strokeWidth=dp(1).toFloat()
+                paint.strokeWidth=1f
                 c.drawCircle(x,y,radius,paint)
             }
             paint.style=Paint.Style.FILL
@@ -569,7 +548,7 @@ class MainActivity : ComponentActivity() {
             setTextColor(ui.colors.error)
             accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
         },6)
-        val options=sortedSetOf(-1,0,5,10,15,30,60,120,1440,10080,event.reminder)
+        val options=sortedSetOf(0,5,10,15,30,60,120,1440,10080,event.reminder)
         body.put(choice(DropdownContent("Reminder",event.reminder,options.toList(),::reminderText)) {
             draft=draft?.copy(reminder=it)
         },10)
@@ -620,58 +599,8 @@ class MainActivity : ComponentActivity() {
             undo=stored
             closePanel()
             sync()
-            tasks.postDelayed({ if(undo===stored) { undo=null; if(visible && draft==null && !settings) render() } },10000)
+            tasks.postDelayed({ if(undo===stored) { undo=null; if(visible && draft==null) render() } },10000)
         }.apply { tag="Delete" },8)
-    }
-    private fun preferences(bar:LinearLayout,body:LinearLayout) {
-        bar.addView(icon(Icon.ArrowBack,"Back",::closePanel))
-        bar.flex(ui.text("Settings",HEADLINE_SMALL))
-        body.put(ui.themeSelector({ themeMode }) { mode ->
-            getPreferences(MODE_PRIVATE).edit().putString("theme",mode.name).apply()
-            body.post { recreate() }
-        },6)
-        val linked=folder.uri!=null
-        val status=when {
-            syncFailed -> "Folder unavailable"
-            linked -> "Sync now"
-            else -> "Link folder"
-        }
-        lateinit var source: NativeSettingsRow
-        source=ui.row("MySync",status,icon(Icon.Folder,"Choose folder") { chooseFolder.launch(folder.uri) }) {
-            if (!linked || syncFailed) chooseFolder.launch(folder.uri)
-            else {
-                source.isEnabled=false
-                source.detailView.text="Syncing…"
-                sync {
-                    source.isEnabled=true
-                    source.detailView.text=if (syncFailed) "Folder unavailable" else "Synced"
-                    source.postDelayed({ if (source.isEnabled) source.detailView.text=status },2000)
-                }
-            }
-        }
-        val disconnect=if (!linked) null else ui.row("Disconnect") {
-            folder.link(null)
-            syncFailed=false
-            render()
-        }
-        body.put(ui.group(*listOfNotNull(source,disconnect).toTypedArray()),6)
-        body.put(ui.text("Choose a private folder. Sync includes deleted events and past versions.",
-            BODY_MEDIUM,singleLine=false,muted=true),8)
-        val appUri=android.net.Uri.parse("package:$packageName")
-        fun openSettings(intent:Intent) {
-            runCatching { startActivity(intent) }.onFailure {
-                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,appUri))
-            }
-        }
-        val enabled=getSystemService(NotificationManager::class.java)!!.areNotificationsEnabled()
-        val notifications=ui.row("Notifications",accessory=ui.text(if(enabled) "On" else "Off",muted=true)) {
-            openSettings(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))
-        }
-        val exact=if(store.exact) null else ui.row("Allow exact reminders") {
-            openSettings(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,appUri))
-        }
-        body.put(ui.group(*listOfNotNull(notifications,exact).toTypedArray()),18)
     }
 }
 class RoundMark(ink:Int): Drawable() {

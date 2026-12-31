@@ -30,33 +30,35 @@ class CalendarZoomTest {
         try { assertTrue(dispatchTouchEvent(event)) } finally { event.recycle() }
     }
 
-    @Test fun inwardThenOutwardKeepsDateAndSwitchesOncePerGesture() {
+    @Test fun outwardThenInwardKeepsDateAndSwitchesOncePerGesture() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val a=controller.get()
             val date=LocalDate.of(2028,2,29)
             a.date=date
             a.weekly=false
             a.render()
+            assertNull(a.window.decorView.findViewWithTag<View>("Week"))
             fun host() = a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
-            host().apply {
-                touch(ACTION_DOWN,100)
-                touch(ACTION_POINTER_DOWN,100,500)
-                touch(ACTION_MOVE,115,485)
-                assertFalse(a.weekly)
-                touch(ACTION_MOVE,200,400)
-                assertTrue(a.weekly)
-                touch(ACTION_MOVE,50,550)
-                touch(ACTION_POINTER_UP,50,550)
-                touch(ACTION_UP,50)
-            }
-            assertTrue(a.weekly)
-            assertEquals(date,a.date)
             host().apply {
                 touch(ACTION_DOWN,220)
                 touch(ACTION_POINTER_DOWN,220,380)
+                touch(ACTION_MOVE,210,390)
+                assertFalse(a.weekly)
                 touch(ACTION_MOVE,100,500)
-                touch(ACTION_POINTER_UP,100,500)
-                touch(ACTION_UP,100)
+                assertTrue(a.weekly)
+                touch(ACTION_MOVE,240,360)
+                touch(ACTION_POINTER_UP,240,360)
+                touch(ACTION_UP,240)
+            }
+            assertTrue(a.weekly)
+            assertEquals(date,a.date)
+            assertNull(a.window.decorView.findViewWithTag<View>("Month"))
+            host().apply {
+                touch(ACTION_DOWN,100)
+                touch(ACTION_POINTER_DOWN,100,500)
+                touch(ACTION_MOVE,220,380)
+                touch(ACTION_POINTER_UP,220,380)
+                touch(ACTION_UP,220)
             }
             assertFalse(a.weekly)
             assertEquals(date,a.date)
@@ -113,7 +115,7 @@ class CalendarZoomTest {
                 host.touch(ACTION_MOVE,180,420,y0=370,y1=830)
                 assertTrue(scale()>initial)
                 // Horizontal movement during a vertical pinch must not switch views.
-                val x = if (week) 600 else 260
+                val x = if (week) 260 else 600
                 host.touch(ACTION_MOVE,180,x,y0=400,y1=800)
                 assertEquals(initial,scale(),.01f)
                 host.touch(ACTION_MOVE,180,x,y0=370,y1=830)
@@ -137,11 +139,11 @@ class CalendarZoomTest {
             val before=a.monthScale
             host.touch(ACTION_DOWN,100)
             host.touch(ACTION_POINTER_DOWN,100,500,y1=500)
-            host.touch(ACTION_MOVE,120,480,y1=500)
-            host.touch(ACTION_MOVE,120,480,y1=700)
+            host.touch(ACTION_MOVE,80,520,y1=500)
+            host.touch(ACTION_MOVE,80,520,y1=700)
             assertFalse(a.weekly)
             assertEquals(before,a.monthScale,.001f)
-            host.touch(ACTION_MOVE,200,400,y1=700)
+            host.touch(ACTION_MOVE,40,560,y1=700)
             assertTrue(a.weekly)
         }
     }

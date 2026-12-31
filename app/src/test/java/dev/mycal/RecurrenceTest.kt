@@ -113,7 +113,7 @@ class RecurrenceTest {
             tap("Save")
             assertEquals(day,a.date)
             assertEquals(first,a.store.events().single().start)
-            tap("Week")
+            a.changeView(true)
             tap(event.id)
             assertEquals(first,a.draft!!.start)
             tap("Cancel")

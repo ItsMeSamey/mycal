@@ -36,6 +36,9 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
         done.bind("Done", valid && moving.none { it }, ui.colors.buttonPalette)
     }
 
+    val style = ui.appearance.durationWheel.copy(
+        heightDp = 148f, radiusDp = 62f, faceVisibleLimit = 1.6f, faceEdgeFadeSpan = .8f,
+        valueSp = 38f / resources.configuration.fontScale.coerceAtLeast(1f))
     fun wheel(hours: Boolean): View {
         val slot = if (hours) 0 else 1
         val label = if (hours) "Hour" else "Minute"
@@ -46,10 +49,10 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
             if (hours) hour = hour / count * count + n else minute = n
             validate()
         }
-        val style = ui.appearance.durationWheel
         return NativeDurationWheelView(this, style).apply {
             tag = label
             isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             setAppearance(style, ui.colors)
             setAccessibilityLabel(label)
             setClockColumn(hours)
@@ -92,14 +95,15 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
     val clock = row().apply {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
         flex(wheel(true))
-        addView(ui.text(":", NativeTypographyRole.HEADLINE_MEDIUM))
+        addView(ui.text(":", NativeTypographyRole.HEADLINE_LARGE))
         flex(wheel(false))
         if (!full) {
             val period = NativeSegmentedChoice(context, ui.colors.settingsControls,
                 NativeChoiceStyle(radiusDp=0f,horizontalPaddingDp=0f,verticalPaddingDp=2f,textSizeSp=13f,outlined=false),
                 gapDp=0f,fixedColumns=1,maxColumns=1,movingSelectionBackground=true)
             period.tag = "Period"
-            val options = listOf(NativeChoice("0", "AM"), NativeChoice("1", "PM"))
+            val periods = java.text.DateFormatSymbols(resources.configuration.locales[0]).amPmStrings
+            val options = listOf(NativeChoice("0", periods[0]), NativeChoice("1", periods[1]))
             period.bind(options, (hour / 12).toString())
             period.onSelectionRequest = {
                 period.bind(options, it)
@@ -109,13 +113,18 @@ fun MainActivity.timeControl(at: ZonedDateTime, change: (ZonedDateTime) -> Unit)
             }
             ownPicker(period)
             repeat(period.childCount) { i ->
-                period.getChildAt(i).apply { minimumHeight=dp(40); (this as NativeChip).minHeight=minimumHeight }
+                (period.getChildAt(i) as NativeChip).apply {
+                    minimumHeight=dp(44)
+                    minHeight=minimumHeight
+                    maxLines=1
+                    setAutoSizeTextTypeUniformWithConfiguration(9,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+                }
             }
             val shell=ui.appearance.groupSurfaces.settingsGroup.copy(cornerRadiusDp=10f,outlined=true)
             addView(shell.create(context).apply {
                 shell.bindImmediately(this,ui.colors)
                 addRow(period)
-            },android.widget.LinearLayout.LayoutParams(dp(48),-2).apply { marginEnd=dp(10) })
+            },android.widget.LinearLayout.LayoutParams(dp(52),-2).apply { marginEnd=dp(8) })
         }
     }
     validate()

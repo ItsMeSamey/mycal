@@ -23,7 +23,8 @@ internal fun MainActivity.dateControl(selected: LocalDate, jump: Boolean, pick: 
         items.clear()
     }
     ownPicker(AutoCloseable { release() })
-    fun build() {
+    fun build(direction:Int=0) {
+        val animate=root.isLaidOut
         release()
         root.removeAllViews()
         val base = Math.floorDiv(month.year,12)*12
@@ -38,7 +39,7 @@ internal fun MainActivity.dateControl(selected: LocalDate, jump: Boolean, pick: 
                 Level.MONTHS -> month.plusYears(by)
                 Level.YEARS -> month.plusYears(by*12)
             }
-            build()
+            build(by.toInt())
         }
         val unit = when(level) { Level.DAYS -> "month"; Level.MONTHS -> "year"; Level.YEARS -> "12 years" }
         root.put(row().apply {
@@ -105,6 +106,15 @@ internal fun MainActivity.dateControl(selected: LocalDate, jump: Boolean, pick: 
             },4)
         }
         root.put(command("Today") { pick(LocalDate.now()) },4)
+        if(animate) {
+            for(i in 1 until root.childCount-1) {
+                val child=root.getChildAt(i)
+                child.translationX=(direction*dp(24)).toFloat()
+                if(direction==0) child.translationY=dp(8).toFloat()
+                child.alpha=.45f
+                child.animate().translationX(0f).translationY(0f).alpha(1f).setDuration(160).start()
+            }
+        }
     }
     build()
     return root
