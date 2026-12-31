@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+ <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+ <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+ <permission android:name="dev.mycal.permission.READ_EVENTS" android:protectionLevel="signature"/>
+ <application android:theme="@style/CalTheme" android:label="MyCal" android:icon="@drawable/ic_calendar" android:allowBackup="false">
+  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+   <intent-filter>
+    <action android:name="android.intent.action.MAIN"/>
+    <category android:name="android.intent.category.LAUNCHER"/>
+   </intent-filter>
+  </activity>
+  <service android:name=".FolderJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+  <provider android:name=".CalendarProvider" android:authorities="dev.mycal.events" android:exported="true"
+    android:permission="dev.mycal.permission.READ_EVENTS" android:directBootAware="true"/>
+  <receiver android:name=".ReminderReceiver" android:exported="false" android:directBootAware="true">
+   <intent-filter>
+    <action android:name="android.intent.action.BOOT_COMPLETED"/>
+    <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>
+    <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+    <action android:name="android.intent.action.TIME_SET"/>
+    <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+    <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/>
+   </intent-filter>
+  </receiver>
+ </application>
+</manifest>

@@ -1,0 +1,37 @@
+# MyCal
+
+Android and desktop calendar with an offline agenda, local reminders and shared event files via [MySync](https://github.com/ItsMeSamey/mysync). No external accounts.
+
+## Android
+
+Swipe months. Tap the month to jump to a date. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
+
+[MyClock](https://github.com/ItsMeSamey/myclock) shows the next three events under Alarms. Install both apps signed with the same key. The read-only Android provider checks the signature and excludes notes. Tapping an event opens MyCal.
+
+## Desktop
+
+See [desktop setup](desktop/README.md) for Linux, Windows and macOS. Keep MyCal running for desktop alerts.
+
+## MySync
+
+1. Pair devices in MySync and configure a dedicated private two-way folder available locally on each device.
+2. In Android MyCal, choose Settings → MySync. Select that folder in the system picker. The folder must support reading, writing and renaming files.
+3. In desktop MyCal, choose Link MySync and select the matching folder.
+
+MyCal merges local data into the selected folder. MySync handles device pairing and file transport separately. MyCal does not start MySync, require its account credentials or verify that the selected folder is managed. Changes are checked at launch, after edits and periodically. Android background polling is best effort. Open MyCal before relying on a recently synced reminder.
+
+Use a trusted folder. Files contain plain JSON, including notes, old versions and deletions. Disconnecting keeps both copies. Each change creates one immutable revision. The greatest millisecond update time wins per event, with filenames breaking ties. Keep device clocks aligned. Times are stored as instants and displayed in local time.
+
+## Build
+
+Use JDK 21, Android SDK 37, Build Tools 37.0.0 and Python 3.
+
+```sh
+git clone --recurse-submodules https://github.com/ItsMeSamey/mycal.git
+cd mycal
+python3 desktop/interop.py
+./gradlew :app:testDebugUnitTest :app:assembleRelease
+python3 desktop/interop.py
+```
+
+The Python scripts around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). Desktop uses PySide6.

@@ -1,0 +1,70 @@
+package dev.mycal
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import android.view.View.MeasureSpec
+import android.widget.EditText
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.LocalDate
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[36],qualifiers="en-rUS-w390dp-h844dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CalendarTest {
+    @Test fun light() = checkCalendar("light",780,1688)
+    @Test @Config(qualifiers="en-rUS-w320dp-h640dp-night-xhdpi")
+    fun compact() = checkCalendar("compact",640,1280)
+    private fun checkCalendar(name:String,w:Int,h:Int) {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val a=c.get()
+            fun capture(id:Int) {
+                val v=a.window.decorView
+                v.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY))
+                v.layout(0,0,w,h)
+                val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                v.draw(Canvas(image))
+                val out=File("build/screens/$name$id.png")
+                out.parentFile!!.mkdirs()
+                out.outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }
+                image.recycle()
+            }
+            fun tap(tag:String) { assertTrue(a.window.decorView.findViewWithTag<View>(tag).performClick()) }
+            val date=LocalDate.of(2028,9,13)
+            a.date=date
+            fun event(day:Int,hour:Int,text:String,color:Int):Event {
+                val ms=date.withDayOfMonth(day).begin()+hour*3600000L
+                return Event(title=text,start=ms,end=ms+3600000,reminder=if(color==1) 30 else 10,color=color)
+            }
+            val first=event(13,9,"Team check-in",0)
+            a.store.save(first)
+            a.store.save(event(13,12,"Lunch with Nina",1))
+            a.store.save(event(13,16,"Yoga class",2))
+            listOf(2,4,6,10,11,15,17,18,23,26,27).forEach { a.store.save(event(it,10,"Studio",it%4)) }
+            a.render()
+            capture(0)
+            tap(first.id)
+            capture(1)
+            assertEquals(first.id,a.draft?.id)
+            tap("Delete")
+            assertFalse(a.store.events().any { it.id==first.id })
+            tap("Add event")
+            a.window.decorView.findViewWithTag<EditText>("Title").setText("Museum")
+            tap("Save")
+            assertTrue(a.store.events().any { it.title=="Museum" })
+            tap("Next month")
+            assertEquals(10,a.date.monthValue)
+            tap("Previous month")
+            assertEquals(date,a.date)
+            tap("Settings")
+            capture(2)
+        }
+    }
+}
