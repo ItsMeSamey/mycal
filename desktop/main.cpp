@@ -9,6 +9,7 @@
 #include <QTableWidget>
 #include <QListWidget>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QDateEdit>
 #include <QCalendarWidget>
 #include <QSettings>
@@ -18,6 +19,7 @@
 #include <smallthingz/desktop_ui.hpp>
 #include "store.hpp"
 #include "editor.hpp"
+#include "week.hpp"
 
 using namespace smallthingz;
 
@@ -90,6 +92,9 @@ class Window final : public QMainWindow {
     EventStore store;
     QSettings prefs;
     QTableWidget *grid=new QTableWidget(6,7);
+    WeekGrid *week=new WeekGrid;
+    QStackedWidget *views=new QStackedWidget;
+    QComboBox *mode=new QComboBox;
     QListWidget *agenda=new QListWidget;
     Pane *side=new Pane("",agenda);
     QDate day=QDate::currentDate(), today=day;
@@ -113,16 +118,20 @@ public:
             tools->addAction(a);
             return a;
         };
-        action("Previous month","go-previous",QStyle::SP_ArrowLeft,Qt::Key_PageUp,[this]{select(day.addMonths(-1));});
+        auto *prev=action("Previous month","go-previous",QStyle::SP_ArrowLeft,Qt::Key_PageUp,[this]{movePage(-1);});
         month->setCalendarPopup(true);
         month->setDisplayFormat("MMMM yyyy");
         month->setAccessibleName("Month");
         month->setMinimumWidth(month->fontMetrics().horizontalAdvance("September 2028")+55);
         tools->addWidget(month);
         connect(month,&QDateEdit::dateChanged,this,[this](QDate d){select(d);});
-        action("Next month","go-next",QStyle::SP_ArrowRight,Qt::Key_PageDown,[this]{select(day.addMonths(1));});
+        auto *next=action("Next month","go-next",QStyle::SP_ArrowRight,Qt::Key_PageDown,[this]{movePage(1);});
         auto *goToday=tools->addAction("Today",this,[this]{select(QDate::currentDate());});
         goToday->setShortcut(QKeySequence("Ctrl+T"));
+        tools->addSeparator();
+        mode->setAccessibleName("Calendar view");
+        mode->addItems({"Month","Week"});
+        tools->addWidget(mode);
         auto *spacer=new QWidget;
         spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
         tools->addWidget(spacer);
@@ -147,7 +156,9 @@ public:
         QStringList days;
         for(int i=0;i<7;++i) days<<locale().standaloneDayName((locale().firstDayOfWeek()-1+i)%7+1,QLocale::ShortFormat);
         grid->setHorizontalHeaderLabels(days);
-        split->addWidget(grid);
+        views->addWidget(grid);
+        views->addWidget(week);
+        split->addWidget(views);
         split->addWidget(side);
         split->setStretchFactor(0,1);
         split->setSizes({795,285});
@@ -158,6 +169,22 @@ public:
             if(r>=0 && c>=0) select(grid->item(r,c)->data(Qt::UserRole).toDate());
         });
         connect(grid,&QTableWidget::cellActivated,this,[this](int,int){edit({});});
+        week->color=category;
+        week->open=[this](QJsonObject e){edit(e);};
+        connect(week,&QTableWidget::currentCellChanged,this,[this](int,int col,int,int){
+            if(col>=0 && week->dateAt(col)!=day) select(week->dateAt(col));
+        });
+        connect(mode,&QComboBox::currentIndexChanged,this,[this,prev,next](int index){
+            views->setCurrentIndex(index);
+            prefs.setValue("week",index==1);
+            prev->setText(index ? "Previous week" : "Previous month");
+            next->setText(index ? "Next week" : "Next month");
+            const QSignalBlocker guard(month);
+            month->setDisplayFormat(index ? "d MMM yyyy" : "MMMM yyyy");
+            month->setAccessibleName(index ? "Week date" : "Month");
+            select(day);
+            views->currentWidget()->setFocus();
+        });
         connect(agenda,&QListWidget::itemActivated,this,[this](QListWidgetItem *item){
             edit(item->data(Qt::UserRole).toJsonObject());
         });
@@ -170,6 +197,11 @@ public:
         poll.start(10000);
         grid->setFocus();
         refresh(true);
+        mode->setCurrentIndex(prefs.value("week",false).toBool()?1:0);
+    }
+
+    void movePage(int direction) {
+        select(mode->currentIndex() ? day.addDays(7*direction) : day.addMonths(direction));
     }
 
     void select(QDate d) {
@@ -177,6 +209,12 @@ public:
         const QSignalBlocker block(grid), dateBlock(month);
         day=d;
         month->setDate(d);
+        if(mode->currentIndex()) week->showWeek(day,events);
+        else showMonth(d);
+        showAgenda();
+    }
+
+    void showMonth(QDate d) {
         const auto first=QDate(d.year(),d.month(),1);
         const int leading=(first.dayOfWeek()-locale().firstDayOfWeek()+7)%7;
         const auto start=first.addDays(-leading);
@@ -199,6 +237,9 @@ public:
         }
         int index=leading+d.day()-1;
         grid->setCurrentCell(index/7,index%7);
+    }
+
+    void showAgenda() {
         side->setTitle(locale().toString(day,"dddd, d MMMM"));
         agenda->clear();
         bool upcoming=false;
@@ -342,6 +383,32 @@ int main(int argc,char **argv) {
             test.show();
             app.processEvents();
             if(args.size()==3 && !test.grab().save(args.last())) return 4;
+            auto *mode=test.findChild<QComboBox*>();
+            if(!mode) return 7;
+            mode->setCurrentIndex(1);
+            app.processEvents();
+            auto *week=dynamic_cast<WeekGrid*>(test.findChild<QStackedWidget*>()->currentWidget());
+            if(!week || week->dateAt(week->currentColumn())!=day) return 8;
+            test.movePage(1);
+            if(week->dateAt(week->currentColumn())!=day.addDays(7)) return 9;
+            test.movePage(-1);
+            auto slot=[&](int row){return week->visualRect(week->model()->index(row,week->currentColumn())).center();};
+            if(!week->viewport()->rect().contains(slot(24)) || week->eventAt(slot(18))["title"]!="Team check-in") return 10;
+            if(args.size()==3 && !test.grab().save(QFileInfo(args.last()).absolutePath()+"/MyCal-Week.png")) return 11;
+            QJsonObject clicked;
+            week->open=[&](QJsonObject e){clicked=e;};
+            week->openSlot(slot(21));
+            if(at(clicked,"start")!=QDateTime(day,QTime(10,30))) return 12;
+            week->openSlot(slot(18));
+            if(clicked["id"].toString().isEmpty()) return 13;
+            auto overlap=sample(day,9,"Review",2);
+            auto overnight=sample(day.addDays(-1),23,"Travel",1);
+            overnight["end"]=QDateTime(day,QTime(8,30)).toMSecsSinceEpoch();
+            week->showWeek(day,{clicked,overlap,overnight});
+            int dx=week->columnWidth(week->currentColumn())/4;
+            if(week->eventAt(slot(18)-QPoint(dx,0))==week->eventAt(slot(18)+QPoint(dx,0))) return 14;
+            if(week->eventAt(slot(16))!=overnight || !week->eventAt(slot(17)).isEmpty()) return 15;
+            mode->setCurrentIndex(0);
             QTimer::singleShot(0,[]{
                 auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 if(dialog) dialog->accept();

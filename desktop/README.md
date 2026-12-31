@@ -12,7 +12,8 @@ ctest --test-dir build/desktop -C Release --output-on-failure
 Launch MyCal from the build directory. Windows multi-configuration generators use the Release directory. macOS builds an app bundle. The Linux executable needs the Qt 6 Widgets, Core and GUI libraries and a display plugin.
 
 - Double-click a day or press Ctrl+N to add an event. Activate an agenda entry to edit or delete it. Ctrl+Return saves.
-- Today uses Ctrl+T. Page Up and Page Down change months.
+- Choose Month or Week in the toolbar. Page Up and Page Down move by one month or week. Ctrl+T returns to today.
+- Double-click a week event to edit it or an empty half-hour slot to create an event. The arrow keys select a slot and Enter opens it.
 - Keep MyCal running for reminders. It uses tray notifications or a native message window.
 - Select Link MySync to merge a dedicated MySync folder, including past revisions and deletions. The app checks for changes every ten seconds and after edits. Disconnecting leaves both copies intact.
 - The data directory and settings.ini use the same location as MyCal 1.0. All times display in local time.

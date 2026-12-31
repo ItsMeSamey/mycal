@@ -40,6 +40,10 @@ class MainActivity : ComponentActivity() {
     val folder by lazy { Folder(applicationContext) }
     lateinit var ui: ScreenControls
     var date = LocalDate.now()
+    var weekly = false
+    var weekOffset: Int? = null
+    internal var nowColumn: View? = null
+    private var renderedDay = LocalDate.now()
     var draft: Event? = null
     var settings = false
     var syncFailed = false
@@ -52,12 +56,17 @@ class MainActivity : ComponentActivity() {
     private val tasks = Handler(Looper.getMainLooper())
     private var visible = false
     private val refresh = object : Runnable {
-        override fun run() { sync(); tasks.postDelayed(this,60000) }
+        override fun run() {
+            if (!settings && draft==null && LocalDate.now()!=renderedDay) render()
+            nowColumn?.invalidate()
+            sync()
+            tasks.postDelayed(this,60000-System.currentTimeMillis()%60000)
+        }
     }
     fun dp(n: Int) = (resources.displayMetrics.density*n).roundToInt()
     fun time(ms: Long) = android.text.format.DateFormat.getTimeFormat(this).format(Date(ms))
     private val categoryNames = listOf("Blue","Lavender","Mint","Rose","Amber")
-    private val categoryColors by lazy {
+    internal val categoryColors by lazy {
         val dark=NativeThemeMode.SYSTEM.isDark(resources.configuration)
         listOf(220f,264f,165f,343f,34f).map {
             androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(it,.62f,if(dark) .74f else .42f))
@@ -100,22 +109,30 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         if (state!=null) {
             date=LocalDate.ofEpochDay(state.getLong("date"))
+            weekly=state.getBoolean("weekly")
+            weekOffset=state.getInt("weekOffset",-1).takeIf { it>=0 }
             settings=state.getBoolean("settings")
             @Suppress("DEPRECATION")
             draft=state.getSerializable("draft") as? Event
-        } else open(intent)
+        } else {
+            weekly=getPreferences(MODE_PRIVATE).getBoolean("weekly",false)
+            open(intent)
+        }
         render()
     }
     private fun open(i: Intent) {
         val id=i.getStringExtra("eventId") ?: return
         val event=store.events().find { it.id==id } ?: return
         date=event.start.local().toLocalDate()
+        focusWeekEvent(event.start)
         draft=event
         settings=false
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); open(i); render() }
     override fun onSaveInstanceState(out: Bundle) {
         out.putLong("date",date.toEpochDay())
+        out.putBoolean("weekly",weekly)
+        out.putInt("weekOffset",weekOffset ?: -1)
         out.putSerializable("draft",draft)
         out.putBoolean("settings",settings)
         super.onSaveInstanceState(out)
@@ -143,6 +160,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() { release(); super.onDestroy() }
     fun render(direction: Int=0) {
         release()
+        nowColumn=null
+        renderedDay=LocalDate.now()
         val mode=NativeThemeMode.SYSTEM
         val appearance=NativeUiAppearance(colorScheme=NativeColorScheme)
         ui=ScreenControls(this,mode,ControlTheme.resolve(this,mode,appearance))
@@ -156,12 +175,16 @@ class MainActivity : ComponentActivity() {
                 store.save(event); undo=null; render(); sync()
             }))
         }
-        root.addView(ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false },LinearLayout.LayoutParams(-1,0,1f))
+        val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
         when {
             settings -> preferences(toolbar,body)
             draft!=null -> edit(toolbar,body,draft!!)
-            else -> month(toolbar,body)
+            else -> {
+                calendarBar(toolbar)
+                if(weekly) week(root,body,scroll) else month(body)
+            }
         }
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val outer=FrameLayout(this)
         outer.addView(root,FrameLayout.LayoutParams(if(resources.configuration.screenWidthDp>720) dp(720) else -1,-1,Gravity.CENTER_HORIZONTAL))
         ui.install(outer)
@@ -171,7 +194,10 @@ class MainActivity : ComponentActivity() {
             body.animate().translationX(0f).alpha(1f).setDuration(180).start()
         }
     }
-    private fun move(delta: Int) { date=date.plusMonths(delta.toLong()); render(delta) }
+    internal fun move(delta: Int) {
+        date=if (weekly) date.plusWeeks(delta.toLong()) else date.plusMonths(delta.toLong())
+        render(delta)
+    }
     private fun create() {
         val now=ZonedDateTime.now()
         val start=if (date==now.toLocalDate()) now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
@@ -179,23 +205,35 @@ class MainActivity : ComponentActivity() {
         draft=Event(title="",start=start.millis(),end=start.plusHours(1).millis())
         render()
     }
-    private fun month(bar: LinearLayout, body: LinearLayout) {
-        val today=LocalDate.now()
-        val events=store.events()
+    private fun calendarBar(bar: LinearLayout) {
         val locale=resources.configuration.locales[0]
-        val first=date.withDayOfMonth(1)
-        val week=WeekFields.of(locale).firstDayOfWeek
-        val start=first.minusDays(Math.floorMod(first.dayOfWeek.value-week.value,7).toLong())
         bar.flex(column().apply {
             setPadding(dp(8),0,0,0)
             put(ui.text(date.year.toString(),LABEL_LARGE,muted=true))
-            put(ui.text(date.format(DateTimeFormatter.ofPattern("MMMM",locale)),HEADLINE_MEDIUM))
+            val compact=resources.configuration.screenWidthDp<380
+            val from=date.with(WeekFields.of(locale).dayOfWeek(),1)
+            val to=from.plusDays(6)
+            val crosses=weekly && from.month!=to.month
+            val fmt=DateTimeFormatter.ofPattern(if(compact || crosses) "MMM" else "MMMM",locale)
+            val month=if(crosses) "${from.format(fmt)} / ${to.format(fmt)}" else date.format(fmt)
+            put(ui.text(month,if(crosses) TITLE_MEDIUM else if(compact) HEADLINE_SMALL else HEADLINE_MEDIUM))
             contentDescription="Choose date"
-            setOnClickListener { pickDate(date) { date=it; render() } }
+            setOnClickListener { pickDate(date) { date=it; weekOffset=null; render() } }
+        })
+        val mode=if(weekly) "Month" else "Week"
+        bar.addView(command(mode) {
+            weekly=!weekly
+            getPreferences(MODE_PRIVATE).edit().putBoolean("weekly",weekly).apply()
+            weekOffset=null
+            render()
+        }.apply {
+            tag=mode
+            contentDescription="Show ${mode.lowercase()} view"
         })
         bar.addView(icon(Icon.Settings,"Settings") { settings=true; render() })
         bar.addView(icon(Icon.Add,"Add event",::create))
-        val grid=object : LinearLayout(this) {
+    }
+    internal fun swipeGrid(): LinearLayout = object : LinearLayout(this) {
             var x0=0f
             var y0=0f
             var swipe=false
@@ -212,7 +250,15 @@ class MainActivity : ComponentActivity() {
                 if (e.actionMasked==MotionEvent.ACTION_UP && abs(e.x-x0)>dp(44)) move(if(e.x<x0) 1 else -1)
                 return true
             }
-        }.apply { orientation=LinearLayout.VERTICAL; setPadding(dp(4),dp(6),dp(4),dp(8)) }
+        }
+    private fun month(body: LinearLayout) {
+        val today=LocalDate.now()
+        val events=store.events()
+        val locale=resources.configuration.locales[0]
+        val first=date.withDayOfMonth(1)
+        val week=WeekFields.of(locale).firstDayOfWeek
+        val start=first.minusDays(Math.floorMod(first.dayOfWeek.value-week.value,7).toLong())
+        val grid=swipeGrid().apply { orientation=LinearLayout.VERTICAL; setPadding(dp(4),dp(6),dp(4),dp(8)) }
         grid.put(row().apply {
             addView(icon(Icon.ArrowBack,"Previous month") { move(-1) })
             flex(command("Today") { date=today; render() })
@@ -339,6 +385,7 @@ class MainActivity : ComponentActivity() {
             if (value.end<=value.start) return@command
             store.save(value.copy(title=value.title.trim()))
             date=value.start.local().toLocalDate()
+            if (stored?.start!=value.start) focusWeekEvent(value.start)
             undo=null
             closePanel()
             sync()

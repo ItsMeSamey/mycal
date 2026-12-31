@@ -4,7 +4,7 @@ Android and desktop calendar with an offline agenda, local reminders and shared 
 
 ## Android
 
-Swipe months. Tap the month to jump to a date. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
+Switch between Month and Week. Swipe to move by one month or week. Tap the month to jump to a date. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
 
 [MyClock](https://github.com/ItsMeSamey/myclock) shows the next three events under Alarms. Install both apps signed with the same key. The read-only Android provider checks the signature and excludes notes. Tapping an event opens MyCal.
 

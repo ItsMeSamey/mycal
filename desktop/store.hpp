@@ -43,8 +43,8 @@ class EventStore {
             && reminder >= -1 && reminder <= 10080 && color >= 0 && color < 5
             && e.value("deleted").isBool() && e.value("title").isString()
             && (e.value("deleted").toBool() || !title.trimmed().isEmpty())
-            && title.size() <= 160 && e.value("notes").isString()
-            && e.value("notes").toString().size() <= 4096;
+            && title.toUcs4().size() <= 160 && e.value("notes").isString()
+            && e.value("notes").toString().toUcs4().size() <= 4096;
     }
 
     static QByteArray read(const QString &path) {
