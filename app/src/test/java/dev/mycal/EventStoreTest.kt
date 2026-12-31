@@ -27,6 +27,8 @@ class EventStoreTest {
         store.importFiles(input.associate { it.name to it.readText() })
         val original=store.events().single()
         assertEquals("日本語",original.notes)
+        assertEquals("weekly",original.repeat)
+        assertEquals("2031-01-15",original.until)
         assertEquals(1900000000000L,original.start)
         assertEquals(2,original.color)
         assertTrue(original.title=="Café" || original.title=="Brunch")

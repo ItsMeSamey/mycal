@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     var syncFailed = false
     var undo: Event? = null
     private var picker: DropdownGroup? = null
-    private var reminderField: DropdownField<Int>? = null
+    private val fields=mutableListOf<DropdownField<*>>()
     private val back by lazy { onBackPressedDispatcher.addCallback(this,false) {
         if (picker?.isExpanded == true) picker?.dismiss() else closePanel()
     } }
@@ -123,10 +123,19 @@ class MainActivity : ComponentActivity() {
     private fun open(i: Intent) {
         val id=i.getStringExtra("eventId") ?: return
         val event=store.events().find { it.id==id } ?: return
-        date=event.start.local().toLocalDate()
-        focusWeekEvent(event.start)
+        val requested=i.getLongExtra("occurrenceStart",event.start)
+        val occurrence=if (event.repeat==null) event else
+            event.startsFrom(requested).firstOrNull()?.takeIf { i.hasExtra("occurrenceStart") && it.start==requested }
+                ?: listOf(event).upcoming(System.currentTimeMillis(),1).firstOrNull() ?: event
+        date=occurrence.start.local().toLocalDate()
+        focusWeekEvent(occurrence.start)
         draft=event
         settings=false
+    }
+    internal fun editOccurrence(occurrence:Event) {
+        draft=store.events().firstOrNull { it.id==occurrence.id } ?: return
+        if (!occurrence.on(date)) date=occurrence.start.local().toLocalDate()
+        render()
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); open(i); render() }
     override fun onSaveInstanceState(out: Bundle) {
@@ -151,8 +160,8 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { visible=false; tasks.removeCallbacks(refresh); super.onPause() }
     override fun onStop() { picker?.dismiss(); super.onStop() }
     private fun release() {
-        reminderField?.close()
-        reminderField=null
+        fields.forEach { it.close() }
+        fields.clear()
         picker?.close()
         picker=null
         if (::ui.isInitialized) ui.close()
@@ -171,9 +180,9 @@ class MainActivity : ComponentActivity() {
         val toolbar=row().apply { setPaddingRelative(dp(12),dp(8),dp(10),dp(8)) }
         root.put(toolbar)
         undo?.takeIf { !settings && draft==null }?.let { event ->
-            root.put(ui.row("Event deleted",accessory=command("Undo") {
+            root.put(ui.row(if(event.repeat==null) "Event deleted" else "Series deleted",accessory=command("Undo") {
                 store.save(event); undo=null; render(); sync()
-            }))
+            }.apply { tag="Undo" }))
         }
         val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
         when {
@@ -269,7 +278,7 @@ class MainActivity : ComponentActivity() {
         })
         val monthEnd=first.plusMonths(1).plusDays(7).begin()
         val monthStart=start.begin()
-        val visibleEvents=events.filter { it.start<monthEnd && it.end>monthStart }
+        val visibleEvents=events.inWindow(monthStart,monthEnd)
         val weeks=((first.toEpochDay()-start.toEpochDay()+date.lengthOfMonth()+6)/7).toInt()
         repeat(weeks) { w -> grid.put(row().apply {
             repeat(7) { i ->
@@ -298,7 +307,7 @@ class MainActivity : ComponentActivity() {
         body.put(ui.group(grid))
         val active=visibleEvents.filter { it.on(date) }
         val tomorrow=date.plusDays(1).begin()
-        val upcoming=events.asSequence().filter { it.start>=tomorrow }.take(12).toList()
+        val upcoming=events.upcoming(tomorrow,12,ongoing=false)
         body.put(ui.text(date.format(DateTimeFormatter.ofPattern("EEEE d",locale)),TITLE_LARGE),16)
         if (active.isEmpty()) body.put(command("Add event",true,::create),12)
         active.forEach { body.put(eventCard(it),10) }
@@ -319,7 +328,7 @@ class MainActivity : ComponentActivity() {
         val content=row().apply {
             setPadding(dp(14),dp(6),dp(12),dp(6))
             addView(View(context).apply { background=RoundMark(categoryColors[event.color]) },dp(5),dp(44))
-            flex(ui.row(event.title,range,reminder) { draft=event; render() }.apply {
+            flex(ui.row(event.title,range,reminder) { editOccurrence(event) }.apply {
                 tag=event.id
                 detailView.maxLines=2
                 titleView.maxLines=2
@@ -352,18 +361,16 @@ class MainActivity : ComponentActivity() {
     fun pickDate(day:LocalDate, change:(LocalDate)->Unit) {
         DatePickerDialog(this,{ _,y,m,d -> change(LocalDate.of(y,m+1,d)) },day.year,day.monthValue-1,day.dayOfMonth).show()
     }
-    private fun reminder(selected:Int): View {
-        val group=DropdownGroup(ui.theme,{ findViewById(android.R.id.content) },{ !isFinishing },
-            DropdownSelectionPolicy.EXPLICIT,DropdownDismissPolicy.CANCEL)
-        picker=group
-        val options=sortedSetOf(-1,0,5,10,15,30,60,120,1440,10080,selected)
-        val content=DropdownContent("Reminder",selected,options.toList(),::reminderText)
-        val field=group.field(this,content) { minutes ->
-            draft=draft?.copy(reminder=minutes)
-            reminderField?.bind(content.copy(selected=minutes))
+    private fun <T> choice(content:DropdownContent<T>, change:(T)->Unit):View {
+        val group=picker ?: DropdownGroup(ui.theme,{ findViewById(android.R.id.content) },{ !isFinishing },
+            DropdownSelectionPolicy.EXPLICIT,DropdownDismissPolicy.CANCEL).also { picker=it }
+        lateinit var field:DropdownField<T>
+        field=group.field(this,content) { value ->
+            field.bind(content.copy(selected=value))
+            change(value)
         }
-        reminderField=field
-        return field.view.apply { tag="Reminder" }
+        fields.add(field)
+        return field.view.apply { tag=content.label }
     }
     private fun edit(bar:LinearLayout, body:LinearLayout, event:Event) {
         val stored=store.events().find { it.id==event.id }
@@ -378,13 +385,16 @@ class MainActivity : ComponentActivity() {
             }
         }
         bar.addView(icon(Icon.Close,"Cancel",::closePanel))
-        bar.flex(ui.text(if(stored==null) "New event" else "Edit event",TITLE_LARGE))
+        val series=stored?.repeat!=null
+        val invalidUntil=event.until?.let { LocalDate.parse(it)<event.start.local().toLocalDate() }==true
+        bar.flex(ui.text(if(series) "Edit series" else if(stored==null) "New event" else "Edit event",TITLE_LARGE))
         val save=command("Save",true) {
             val value=draft ?: return@command
             if (value.title.isBlank()) { title.error="Enter a title"; title.requestFocus(); return@command }
-            if (value.end<=value.start) return@command
+            if (value.end<=value.start || invalidUntil) return@command
             store.save(value.copy(title=value.title.trim()))
-            date=value.start.local().toLocalDate()
+            if (!series || value.repeat==null || listOf(value).inWindow(date.begin(),date.plusDays(1).begin()).isEmpty())
+                date=value.start.local().toLocalDate()
             if (stored?.start!=value.start) focusWeekEvent(value.start)
             undo=null
             closePanel()
@@ -393,7 +403,7 @@ class MainActivity : ComponentActivity() {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),1)
         }.apply {
             tag="Save"
-            if(event.end<=event.start) bind("Save",false,ui.colors.buttonPalette)
+            if(event.end<=event.start || invalidUntil) bind("Save",false,ui.colors.buttonPalette)
         }
         bar.addView(save)
         body.put(title,4)
@@ -427,7 +437,30 @@ class MainActivity : ComponentActivity() {
             setTextColor(ui.colors.error)
             accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
         },6)
-        body.put(reminder(event.reminder),10)
+        val options=sortedSetOf(-1,0,5,10,15,30,60,120,1440,10080,event.reminder)
+        body.put(choice(DropdownContent("Reminder",event.reminder,options.toList(),::reminderText)) {
+            draft=draft?.copy(reminder=it)
+        },10)
+        val repeats=DropdownContent("Repeat",event.repeat.orEmpty(),listOf("")+frequencies.keys) {
+            it.ifEmpty { "Never" }.replaceFirstChar { c -> c.uppercase() }
+        }
+        body.put(choice(repeats) { frequency ->
+            draft=draft?.copy(repeat=frequency.ifEmpty { null },until=draft?.until?.takeIf { frequency.isNotEmpty() })
+            render()
+        },10)
+        if(event.repeat!=null) {
+            val last=event.until?.let(LocalDate::parse)
+            val clear=last?.let { icon(Icon.Close,"Clear end date") { draft=draft?.copy(until=null); render() } }
+            body.put(ui.group(ui.row("Repeat until",last?.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")) ?: "No end date",clear) {
+                pickDate(last ?: event.start.local().toLocalDate()) { day ->
+                    draft=draft?.copy(until=day.toString())
+                    render()
+                }
+            }.apply { tag="Repeat until" }),8)
+            if (invalidUntil) body.put(ui.text("Choose the start date or later",BODY_MEDIUM).apply {
+                setTextColor(ui.colors.error)
+            },6)
+        }
         val swatches=row()
         val marks=categoryColors.mapIndexed { i,color ->
             val mark=number(if(i==event.color) "✓" else "",18,ui.colors.surface).apply {
@@ -460,7 +493,7 @@ class MainActivity : ComponentActivity() {
             setText(event.notes)
             doAfterTextChanged { draft=draft?.copy(notes=it.toString()) }
         },10)
-        if (stored!=null) body.put(command("Delete") {
+        if (stored!=null) body.put(command(if(series) "Delete series" else "Delete") {
             store.delete(stored)
             undo=stored
             closePanel()

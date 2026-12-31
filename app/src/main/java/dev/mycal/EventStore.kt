@@ -71,10 +71,24 @@ class EventStore(context: Context) {
         val now = System.currentTimeMillis()
         val pending = PendingIntent.getBroadcast(app, 0, Intent(app, ReminderReceiver::class.java), FLAGS)
         var next = Long.MAX_VALUE
-        for (event in events()) {
-            if (event.reminder < 0 || event.end <= now || prefs.getLong("sent:${event.id}", Long.MIN_VALUE) == event.due) continue
-            if (event.due > now) next = minOf(next, event.due)
-            else if (notifyEvent(event, now)) prefs.edit().putLong("sent:${event.id}", event.due).apply()
+        for (series in events()) {
+            if (series.reminder < 0) continue
+            val sentKey = "sent:${series.id}"
+            val sent = prefs.getLong(sentKey, Long.MIN_VALUE)
+            val threshold = now + series.reminder * 60_000L
+            // Coalesce overdue notifications, but always arm the next occurrence.
+            val from = maxOf(now - (series.end - series.start) + 1, threshold - 367L * 86400000)
+            var due: Event? = null
+            for (event in series.startsFrom(if (series.repeat == null) now - (series.end - series.start) + 1 else from)) {
+                if (event.due > now) {
+                    if (event.due != sent) {
+                        next = minOf(next, event.due)
+                        break
+                    }
+                } else due = event
+            }
+            if (due != null && due.due != sent && notifyEvent(due, now))
+                prefs.edit().putLong(sentKey, due.due).apply()
         }
         if (next == Long.MAX_VALUE) return alarms.cancel(pending)
         if (exact) try {
@@ -88,7 +102,8 @@ class EventStore(context: Context) {
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Event reminders", NotificationManager.IMPORTANCE_HIGH))
         if (notifications.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val open = Intent(app, MainActivity::class.java).setData(Uri.withAppendedPath(UPCOMING, event.id))
-            .putExtra("eventId", event.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("eventId", event.id).putExtra("occurrenceStart",event.start)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val text = DateFormat.getMediumDateFormat(app).format(Date(event.start)) + " · " +
             DateFormat.getTimeFormat(app).format(Date(event.start))
         val notification = Notification.Builder(app, CHANNEL)

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <smallthingz/chrome_metrics.hpp>
 #include <smallthingz/widgets.hpp>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDateTimeEdit>
 #include <QDialog>
@@ -20,17 +22,34 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
 {
     QDialog dialog(parent);
     const bool creating = event.value("id").toString().isEmpty();
-    dialog.setWindowTitle(creating ? "New event" : "Edit event");
+    const auto frequency = event.value("repeat").toString();
+    const bool series = !creating && !frequency.isEmpty();
+    dialog.setWindowTitle(creating ? "New event" : series ? "Edit series" : "Edit event");
+    const auto metrics = smallthingz::compactLayoutMetricsFor(dialog);
+    const int inset = metrics.contentInset + metrics.unit;
+    const int line = dialog.fontMetrics().lineSpacing();
     auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(inset, inset, inset, inset);
+    layout->setSpacing(metrics.sectionGap);
+
+    auto *title = new QLineEdit(event.value("title").toString());
+    auto heading = title->font();
+    heading.setWeight(QFont::DemiBold);
+    if (heading.pointSizeF() > 0) heading.setPointSizeF(heading.pointSizeF() * 1.25);
+    else heading.setPixelSize(qRound(heading.pixelSize() * 1.25));
+    title->setFont(heading);
+    title->setAccessibleName("Title");
+    title->setPlaceholderText("Event title");
+    title->setClearButtonEnabled(true);
+    title->setTextMargins(metrics.fieldPadding, metrics.unit, metrics.fieldPadding, metrics.unit);
+    layout->addWidget(title);
+    new QShortcut(QKeySequence::mnemonic("&Title"), &dialog, [title] { title->setFocus(); });
+
     auto *form = new smallthingz::FormRows(dialog, nullptr);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     layout->addLayout(form);
-
-    auto *title = new QLineEdit(event.value("title").toString());
-    title->setPlaceholderText("Event title");
-    title->setClearButtonEnabled(true);
-    form->addRow("&Title", title);
 
     auto dateField = [&](const QString &label, qint64 value) {
         auto *field = new QDateTimeEdit;
@@ -54,12 +73,37 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
         if (delta > 0) duration = delta;
     });
 
+    auto *recurrence = new QHBoxLayout;
+    recurrence->setSpacing(metrics.formGap);
+    auto *repeat = new QComboBox;
+    repeat->addItem("Never", QString());
+    for (const QString &label : QStringList{"Daily", "Weekly", "Monthly", "Yearly"})
+        repeat->addItem(label, label.toLower());
+    repeat->setCurrentIndex(qMax(0, repeat->findData(frequency)));
+    auto *limited = new QCheckBox("&Until");
+    const auto last = QDate::fromString(event.value("until").toString(), Qt::ISODate);
+    limited->setChecked(last.isValid());
+    auto *until = new QDateEdit;
+    until->setMinimumDate(QDate(1, 1, 1));
+    until->setDate(last.isValid() ? last : start->date().addMonths(1));
+    until->setCalendarPopup(true);
+    until->setDisplayFormat("d MMM yyyy");
+    until->setAccessibleName("Last date, inclusive");
+    until->setToolTip("Includes events starting on this date");
+    recurrence->addWidget(repeat, 1);
+    recurrence->addWidget(limited);
+    recurrence->addWidget(until);
+    auto *repeatLabel = new QLabel("Re&peat");
+    repeatLabel->setBuddy(repeat);
+    form->addRow(repeatLabel, recurrence);
+
     auto *reminders = new QHBoxLayout;
+    reminders->setSpacing(metrics.formGap);
     auto *reminder = new QComboBox;
     reminder->addItem("None", -1);
     reminder->addItem("At start", 0);
     for (int minutes : {5, 10, 15, 30})
-        reminder->addItem(QString("%1 minutes before").arg(minutes), minutes);
+        reminder->addItem(QString("%1 min before").arg(minutes), minutes);
     reminder->addItem("1 hour before", 60);
     reminder->addItem("1 day before", 1440);
     reminder->addItem("Custom");
@@ -76,7 +120,7 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
     });
     reminders->addWidget(reminder, 1);
     reminders->addWidget(offset);
-    auto *remindLabel = new QLabel("&Remind me");
+    auto *remindLabel = new QLabel("&Reminder");
     remindLabel->setBuddy(reminder);
     form->addRow(remindLabel, reminders);
     offset->setVisible(index < 0);
@@ -86,28 +130,32 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
     color->setCurrentIndex(event.value("color").toInt());
     form->addRow("&Color", color);
     auto *notes = new QPlainTextEdit;
+    notes->setAccessibleName("Notes");
+    notes->setPlaceholderText("Notes");
     notes->setPlainText(event.value("notes").toString());
-    notes->setMinimumHeight(notes->fontMetrics().lineSpacing() * 4);
+    notes->setMinimumHeight(line * 4 + 2 * metrics.fieldPadding);
     notes->setTabChangesFocus(true);
-    form->addRow("&Notes", notes);
+    layout->addWidget(notes, 1);
+    new QShortcut(QKeySequence::mnemonic("&Notes"), &dialog, [notes] { notes->setFocus(); });
 
-    auto *error = new QLabel;
-    error->setWordWrap(true);
+    auto *error = smallthingz::plainTextNote({});
     layout->addWidget(error);
     using Box = QDialogButtonBox;
     auto *buttons = new Box(Box::Save | Box::Cancel);
     layout->addWidget(buttons);
     auto *save = buttons->button(Box::Save);
+    if (series) save->setText("Save series");
     save->setDefault(true);
     save->setProperty("smallthingzPrimary", true);
     save->setShortcut(QKeySequence("Ctrl+Return"));
     QObject::connect(buttons, &Box::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &Box::accepted, &dialog, &QDialog::accept);
     if (!creating) {
-        auto *remove = buttons->addButton("Delete", Box::DestructiveRole);
+        auto *remove = buttons->addButton(series ? "Delete series" : "Delete", Box::DestructiveRole);
         remove->setAutoDefault(false);
         QObject::connect(remove, &QPushButton::clicked, &dialog, [&] {
-            if (QMessageBox::question(&dialog, "Delete event", "Delete this event on all linked devices?",
+            if (QMessageBox::question(&dialog, series ? "Delete series" : "Delete event",
+                                      series ? "Delete every occurrence on all linked devices?" : "Delete this event on all linked devices?",
                                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
                 event["deleted"] = true;
                 dialog.accept();
@@ -116,10 +164,15 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
     }
 
     auto validate = [=] {
+        const bool repeats = repeat->currentIndex() > 0;
+        limited->setVisible(repeats);
+        until->setVisible(repeats && limited->isChecked());
         QString message;
-        if (title->text().trimmed().size() > 160) message = "Use at most 160 characters for the title.";
+        if (title->text().trimmed().size() > 160) message = "Title exceeds 160 characters.";
         else if (end->dateTime() <= start->dateTime()) message = "End must be after start.";
-        else if (notes->toPlainText().size() > 4096) message = "Use at most 4096 characters for notes.";
+        else if (repeats && limited->isChecked() && until->date() < start->date())
+            message = "Last date must be on or after the start date.";
+        else if (notes->toPlainText().size() > 4096) message = "Notes exceed 4096 characters.";
         error->setText(message);
         error->setVisible(!message.isEmpty());
         save->setEnabled(message.isEmpty() && !title->text().trimmed().isEmpty());
@@ -127,14 +180,25 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event)
     QObject::connect(title, &QLineEdit::textChanged, &dialog, validate);
     QObject::connect(start, &QDateTimeEdit::dateTimeChanged, &dialog, validate);
     QObject::connect(end, &QDateTimeEdit::dateTimeChanged, &dialog, validate);
+    QObject::connect(repeat, &QComboBox::currentIndexChanged, &dialog, validate);
+    QObject::connect(limited, &QCheckBox::toggled, &dialog, validate);
+    QObject::connect(until, &QDateEdit::dateChanged, &dialog, validate);
     QObject::connect(notes, &QPlainTextEdit::textChanged, &dialog, validate);
     validate();
+    const auto minimum = dialog.minimumSizeHint();
+    dialog.resize(qMax(minimum.width(), 27 * line), minimum.height() + 2 * line);
     title->setFocus();
     if (dialog.exec() != QDialog::Accepted) return {};
     if (event.value("deleted").toBool()) return event;
     event["title"] = title->text().trimmed();
     event["start"] = start->dateTime().toMSecsSinceEpoch();
     event["end"] = end->dateTime().toMSecsSinceEpoch();
+    event.remove("repeat");
+    event.remove("until");
+    if (repeat->currentIndex() > 0) {
+        event["repeat"] = repeat->currentData().toString();
+        if (limited->isChecked()) event["until"] = until->date().toString(Qt::ISODate);
+    }
     event["reminder"] = reminder->currentData().isValid() ? reminder->currentData().toInt() : offset->value();
     event["color"] = color->currentIndex();
     event["notes"] = notes->toPlainText();

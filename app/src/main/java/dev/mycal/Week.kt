@@ -76,7 +76,7 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     val days=List(7) { start.plusDays(it.toLong()) }
     val end=start.plusWeeks(1).begin()
     val begin=start.begin()
-    val events=store.events().filter { it.start<end && it.end>begin }
+    val events=store.events().inWindow(begin,end)
     val hour=hourHeight
     val gutter=dp(36)
     val edge=dp(8)
@@ -167,7 +167,7 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
                 setPadding(dp(if(compact) 4 else 5),dp(2),dp(if(compact) 0 else 2),0)
                 background=Block(categoryColors[event.color],dp(5).toFloat())
                 contentDescription="${event.title}, $day, ${time(event.start)} to ${time(event.end)}"
-                setOnClickListener { date=day; draft=event; render() }
+                setOnClickListener { date=day; editOccurrence(event) }
             }
             column.addView(label,FrameLayout.LayoutParams(-1,height).apply {
                 topMargin=slice.top

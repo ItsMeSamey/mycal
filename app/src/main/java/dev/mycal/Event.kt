@@ -1,6 +1,7 @@
 package dev.mycal
 
 import org.json.JSONObject
+import java.time.LocalDate
 import java.util.UUID
 
 data class Event(
@@ -12,14 +13,19 @@ data class Event(
     val color: Int = 0,
     val notes: String = "",
     val updated: Long = System.currentTimeMillis(),
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val repeat: String? = null,
+    val until: String? = null
 ) : java.io.Serializable {
     internal val due get() = start - reminder * 60_000L
 
     internal fun json() = JSONObject().put("id", id).put("title", title)
         .put("start", start).put("end", end).put("reminder", reminder)
         .put("color", color).put("notes", notes).put("updated", updated)
-        .put("deleted", deleted).toString()
+        .put("deleted", deleted).apply {
+            if (repeat != null) put("repeat", repeat)
+            if (until != null) put("until", until)
+        }.toString()
 }
 
 internal data class Version(val name: String, val event: Event) : Comparable<Version> {
@@ -40,11 +46,18 @@ internal fun parseVersion(name: String, raw: String): Version? {
             is Long -> n
             else -> error(key)
         }
-        require(json.length() == 9)
+        val repeat = if (json.has("repeat")) json.get("repeat") as String else null
+        val until = if (json.has("until")) json.get("until") as String else null
+        require(json.length() == 9 + listOfNotNull(repeat, until).size)
+        require(repeat == null || repeat in frequencies)
+        if (until != null) {
+            require(repeat != null && until.length == 10)
+            require(LocalDate.parse(until).year in 1..9999)
+        }
         val event = Event(json.get("id") as String, json.get("title") as String,
             number("start"), number("end"), Math.toIntExact(number("reminder")),
             Math.toIntExact(number("color")), json.get("notes") as String,
-            number("updated"), json.get("deleted") as Boolean)
+            number("updated"), json.get("deleted") as Boolean, repeat, until)
         with(event) {
             require(id == match.groupValues[1] && updated.toString() == match.groupValues[2])
             require(start in -62135596800000L until end && end <= 253402300799999L)

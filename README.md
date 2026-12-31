@@ -2,6 +2,10 @@
 
 Android and desktop calendar with an offline agenda, local reminders and shared event files via [MySync](https://github.com/ItsMeSamey/mysync). No external accounts.
 
+## Repeat
+
+Use daily, weekly, monthly or yearly schedules with an optional last date. Invalid calendar dates are skipped. Recurring events follow each device’s local time. Edit and delete affect the entire series. Update both clients before syncing repeating events.
+
 ## Android
 
 Switch between Month and Week. Swipe to move by one month or week. Tap the month to jump to a date. Tap a day to see events or hold it to create one. Tap an event to change its time, reminder, category or notes. Enable notifications for reminders.
@@ -16,7 +20,7 @@ See [desktop setup](desktop/README.md) for Linux, Windows and macOS. Keep MyCal 
 
 1. Pair devices in MySync and configure a dedicated private two-way folder available locally on each device.
 2. In Android MyCal, choose Settings → MySync. Select that folder in the system picker. The folder must support reading, writing and renaming files.
-3. In desktop MyCal, choose Link MySync and select the matching folder.
+3. In desktop MyCal, choose Options → Link MySync and select the matching folder.
 
 MyCal merges local data into the selected folder. MySync handles device pairing and file transport separately. MyCal does not start MySync, require its account credentials or verify that the selected folder is managed. Changes are checked at launch, after edits and periodically. Android background polling is best effort. Open MyCal before relying on a recently synced reminder.
 

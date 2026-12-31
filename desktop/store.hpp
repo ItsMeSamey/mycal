@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QDateTime>
+#include "recurrence.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,7 +13,6 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
-#include <tuple>
 
 class EventStore {
     struct Revision {
@@ -35,7 +34,8 @@ class EventStore {
         const auto color = e.value("color").toInteger(-1);
         const auto title = e.value("title").toString();
         const auto nonce = name.right(42).left(36);
-        return e.size() == 9 && QUuid(id).toString(QUuid::WithoutBraces) == id
+        return e.size() == 9 + e.contains("repeat") + e.contains("until") && validRecurrence(e)
+            && QUuid(id).toString(QUuid::WithoutBraces) == id
             && QUuid(nonce).toString(QUuid::WithoutBraces) == nonce
             && name == id + "_" + QString::number(updated) + "_" + nonce + ".mycal"
             && updated >= 0 && updated <= 253402300799999LL
@@ -125,14 +125,18 @@ public:
         return changed;
     }
 
+    QJsonObject series(const QJsonObject &occurrence) const {
+        const auto id = occurrence.value("id").toString();
+        if (id.isEmpty()) return occurrence;
+        const auto original = latest.value(id).event;
+        return original.value("deleted").toBool() ? QJsonObject{} : original;
+    }
+
     QList<QJsonObject> events() const {
         QList<QJsonObject> result;
         for (const auto &r : latest)
             if (!r.event.value("deleted").toBool()) result.append(r.event);
-        auto key = [](const QJsonObject &e) {
-            return std::make_tuple(e.value("start").toInteger(), e.value("title").toString(), e.value("id").toString());
-        };
-        std::sort(result.begin(), result.end(), [&](const auto &a, const auto &b) { return key(a) < key(b); });
+        sortEvents(result);
         return result;
     }
 };

@@ -1,3 +1,5 @@
+#include <QWidgetAction>
+#include <QTabBar>
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QStandardPaths>
@@ -94,56 +96,106 @@ class Window final : public QMainWindow {
     QTableWidget *grid=new QTableWidget(6,7);
     WeekGrid *week=new WeekGrid;
     QStackedWidget *views=new QStackedWidget;
-    QComboBox *mode=new QComboBox;
+    QTabBar *mode=new QTabBar;
     QListWidget *agenda=new QListWidget;
     Pane *side=new Pane("",agenda);
     QDate day=QDate::currentDate(), today=day;
-    QDateEdit *month=new QDateEdit;
+    QPushButton *month=new QPushButton;
+    QCalendarWidget *calendar=new QCalendarWidget;
     QSystemTrayIcon tray;
     QAction *linkAction=nullptr;
+    QAction *agendaAction=nullptr;
     QTimer poll;
     QDate alertDay;
-    QList<QJsonObject> events;
+    QList<QJsonObject> series, events, reminders;
 public:
     explicit Window(const QString &path):store(path),prefs(path+"/settings.ini",QSettings::IniFormat) {
         setWindowTitle("MyCal");
         resize(1080,680);
         setWindowIcon(systemIcon(*this,"view-calendar",QStyle::SP_FileDialogDetailedView));
-        auto *tools=new ChromeToolBar("Calendar",this);
-        tools->setMovable(false);
-        addToolBar(tools);
+        auto *host=new Panel(Surface::Content);
+        host->box()->setContentsMargins(0,0,0,0);
+        host->box()->setSpacing(0);
+        setCentralWidget(host);
+        auto *bar=new Panel(Surface::Content,host,QBoxLayout::LeftToRight);
+        host->box()->addWidget(bar);
+        auto *tools=new QHBoxLayout;
+        bar->box()->setContentsMargins(12,8,16,8);
+        bar->box()->addLayout(tools,1);
         auto action=[&](QString name,QString symbol,QStyle::StandardPixmap fallback,QKeySequence key,auto fn){
             auto *a=actionsFor(*this)(nullptr,name,key,fn);
-            a->setIcon(systemIcon(*this,symbol,fallback));
-            tools->addAction(a);
+            auto *button=new IconButton(name,symbol,fallback);
+            a->setIcon(button->icon());
+            button->setDefaultAction(a);
+            button->setAutoRaise(true);
+            button->setIconSize(QSize(18,18));
+            tools->addWidget(button);
             return a;
         };
-        auto *prev=action("Previous month","go-previous",QStyle::SP_ArrowLeft,Qt::Key_PageUp,[this]{movePage(-1);});
-        month->setCalendarPopup(true);
-        month->setDisplayFormat("MMMM yyyy");
-        month->setAccessibleName("Month");
-        month->setMinimumWidth(month->fontMetrics().horizontalAdvance("September 2028")+55);
+        tools->setSpacing(6);
+        month->setFlat(true);
+        month->setToolTip("Go to date");
+        auto *popup=new QMenu(month);
+        auto *picker=new QWidgetAction(popup);
+        picker->setDefaultWidget(calendar);
+        popup->addAction(picker);
+        connect(month,&QPushButton::clicked,this,[this,popup]{popup->popup(month->mapToGlobal(QPoint(0,month->height())));});
+        auto titleFont=font();
+        titleFont.setPixelSize(fontMetrics().height()+7);
+        titleFont.setWeight(QFont::DemiBold);
+        month->setFont(titleFont);
         tools->addWidget(month);
-        connect(month,&QDateEdit::dateChanged,this,[this](QDate d){select(d);});
-        auto *next=action("Next month","go-next",QStyle::SP_ArrowRight,Qt::Key_PageDown,[this]{movePage(1);});
-        auto *goToday=tools->addAction("Today",this,[this]{select(QDate::currentDate());});
+        tools->addSpacing(6);
+        connect(calendar,&QCalendarWidget::clicked,this,[this,popup](QDate d){popup->hide(); select(d);});
+        connect(calendar,&QCalendarWidget::activated,this,[this,popup](QDate d){popup->hide(); select(d);});
+        auto *prev=action("Previous month","go-previous",QStyle::SP_ArrowLeft,Qt::Key_PageUp,[this]{movePage(-1);});
+        auto *goToday=new QPushButton("Today");
+        goToday->setMaximumWidth(64);
+        goToday->setFlat(true);
+        tools->addWidget(goToday);
+        connect(goToday,&QPushButton::clicked,this,[this]{select(QDate::currentDate());});
         goToday->setShortcut(QKeySequence("Ctrl+T"));
-        tools->addSeparator();
+        auto *next=action("Next month","go-next",QStyle::SP_ArrowRight,Qt::Key_PageDown,[this]{movePage(1);});
+        tools->addStretch();
         mode->setAccessibleName("Calendar view");
-        mode->addItems({"Month","Week"});
-        tools->addWidget(mode);
-        auto *spacer=new QWidget;
-        spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
-        tools->addWidget(spacer);
-        linkAction=tools->addAction("MySync",this,[this]{linkFolder();});
-        tools->addSeparator();
-        auto *create=textActionButton(*this,"New event","list-add",QStyle::SP_FileDialogNewFolder,[this]{edit({});});
+        mode->setDrawBase(false);
+        auto tabs=mode->palette();
+        tabs.setColor(QPalette::Window,tabs.base().color());
+        mode->setPalette(tabs);
+        auto tabFont=font(); tabFont.setWeight(QFont::DemiBold); mode->setFont(tabFont);
+        mode->setExpanding(false);
+        useFlatTabs(mode);
+        mode->addTab("Month");
+        mode->addTab("Week");
+        bar->box()->addWidget(mode);
+        tools=new QHBoxLayout;
+        bar->box()->addLayout(tools,1);
+        tools->addStretch(1);
+        agendaAction=action("Agenda","view-list-details",QStyle::SP_FileDialogListView,QKeySequence("Ctrl+L"),[this]{
+            side->setVisible(side->isHidden());
+            prefs.setValue(mode->currentIndex()?"weekAgenda":"monthAgenda",!side->isHidden());
+        });
+        agendaAction->setCheckable(true);
+        auto *more=new IconButton("Options","view-more",QStyle::SP_TitleBarMenuButton,IconButton::MetricRole::Toolbar);
+        auto *menu=new QMenu(more);
+        more->setMenu(menu);
+        more->setPopupMode(QToolButton::InstantPopup);
+        linkAction=menu->addAction("MySync",this,[this]{linkFolder();});
+        tools->addWidget(more);
+        tools->addSpacing(8);
+        auto *create=new QPushButton("+  New event");
+        connect(create,&QPushButton::clicked,this,[this]{edit({});});
         create->setShortcut(QKeySequence::New);
         create->setProperty("smallthingzPrimary",true);
+        auto primary=palette();
+        primary.setColor(QPalette::WindowText,primary.highlight().color().darker(125));
+        primary.setColor(QPalette::Base,primary.highlightedText().color());
+        create->setPalette(primary);
+        create->setMinimumSize(108,36);
         tools->addWidget(create);
         auto *split=new QSplitter;
         split->setChildrenCollapsible(false);
-        setCentralWidget(split);
+        host->box()->addWidget(split,1);
         grid->setHorizontalHeader(new FlatHeader(grid));
         grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         grid->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -152,6 +204,7 @@ public:
         grid->setSelectionMode(QAbstractItemView::SingleSelection);
         grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
         grid->setMouseTracking(true);
+        grid->viewport()->installEventFilter(this);
         grid->setItemDelegate(new DayCell(grid));
         QStringList days;
         for(int i=0;i<7;++i) days<<locale().standaloneDayName((locale().firstDayOfWeek()-1+i)%7+1,QLocale::ShortFormat);
@@ -174,17 +227,18 @@ public:
         connect(week,&QTableWidget::currentCellChanged,this,[this](int,int col,int,int){
             if(col>=0 && week->dateAt(col)!=day) select(week->dateAt(col));
         });
-        connect(mode,&QComboBox::currentIndexChanged,this,[this,prev,next](int index){
+        auto switchView=[this,prev,next](int index){
             views->setCurrentIndex(index);
             prefs.setValue("week",index==1);
             prev->setText(index ? "Previous week" : "Previous month");
             next->setText(index ? "Next week" : "Next month");
-            const QSignalBlocker guard(month);
-            month->setDisplayFormat(index ? "d MMM yyyy" : "MMMM yyyy");
-            month->setAccessibleName(index ? "Week date" : "Month");
+            bool shown=prefs.value(index?"weekAgenda":"monthAgenda",false).toBool();
+            side->setVisible(shown);
+            agendaAction->setChecked(shown);
             select(day);
             views->currentWidget()->setFocus();
-        });
+        };
+        connect(mode,&QTabBar::currentChanged,this,switchView);
         connect(agenda,&QListWidget::itemActivated,this,[this](QListWidgetItem *item){
             edit(item->data(Qt::UserRole).toJsonObject());
         });
@@ -193,13 +247,32 @@ public:
         });
         tray.setIcon(windowIcon());
         if(QSystemTrayIcon::isSystemTrayAvailable()) tray.show();
-        connect(&poll,&QTimer::timeout,this,[this]{refresh();});
+        connect(&poll,&QTimer::timeout,this,[this]{refresh(); if(week->isVisible()) week->viewport()->update();});
         poll.start(10000);
         grid->setFocus();
         refresh(true);
-        mode->setCurrentIndex(prefs.value("week",false).toBool()?1:0);
+        if(prefs.value("week",false).toBool()) mode->setCurrentIndex(1); else switchView(0);
     }
 
+    bool eventFilter(QObject *target,QEvent *event) override {
+        if(target==grid->viewport() && event->type()==QEvent::MouseButtonDblClick) {
+            auto *mouse=static_cast<QMouseEvent*>(event);
+            auto index=grid->indexAt(mouse->pos());
+            const auto rect=grid->visualRect(index);
+            const int h=grid->fontMetrics().height()+4;
+            const int y=mouse->pos().y()-rect.top()-3;
+            const int row=y/h-1, lines=(rect.height()-h-6)/h;
+            auto items=index.data(Qt::UserRole+1).toJsonArray();
+            if(mouse->button()==Qt::LeftButton && row>=0 && row<lines && row<items.size()) {
+                if(row==lines-1 && items.size()>lines) {
+                    if(side->isHidden()) agendaAction->trigger();
+                    agenda->setFocus();
+                } else edit(items[row].toObject());
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(target,event);
+    }
     void movePage(int direction) {
         select(mode->currentIndex() ? day.addDays(7*direction) : day.addMonths(direction));
     }
@@ -208,8 +281,15 @@ public:
         if(!d.isValid() || d.year()<1 || d.year()>9999) return;
         const QSignalBlocker block(grid), dateBlock(month);
         day=d;
-        month->setDate(d);
-        if(mode->currentIndex()) week->showWeek(day,events);
+        events=expandEvents(series,day.addDays(-42),day.addDays(90));
+        for(const auto &e:series) if(!e.contains("repeat") && at(e,"start").date()>day.addDays(90)) events.append(e);
+        calendar->setSelectedDate(d);
+        month->setText(locale().toString(d,"MMMM yyyy"));
+        if(mode->currentIndex()) {
+            week->showWeek(day,events);
+            auto a=week->dateAt(0), b=week->dateAt(6);
+            if(a.month()!=b.month()) month->setText(locale().toString(a,a.year()!=b.year() ? "MMM yyyy" : "MMM")+" – "+locale().toString(b,"MMM yyyy"));
+        }
         else showMonth(d);
         showAgenda();
     }
@@ -265,6 +345,11 @@ public:
     }
 
     void edit(QJsonObject event) {
+        const bool recurring=event.contains("repeat");
+        if(recurring) {
+            event=store.series(event);
+            if(event.isEmpty()) return;
+        }
         if(event.isEmpty()) {
             auto start=day==QDate::currentDate() ? QDateTime::currentDateTime().addSecs(3600) : QDateTime(day,QTime(9,0));
             start.setTime(QTime(start.time().hour(),0));
@@ -275,7 +360,7 @@ public:
         if(!result) return;
         try {
             store.save(*result);
-            if(!result->value("deleted").toBool()) day=at(*result,"start").date();
+            if(!result->value("deleted").toBool() && (!recurring || expandEvents({*result},day,day).isEmpty())) day=at(*result,"start").date();
             refresh(true);
         } catch(const std::exception &e) { QMessageBox::warning(this,"Save failed",e.what()); }
     }
@@ -304,15 +389,17 @@ public:
         }
         if(force || today!=QDate::currentDate()) {
             today=QDate::currentDate();
-            events=store.events();
+            series=store.events();
+            reminders=expandEvents(series,today,today.addDays(8));
             select(day);
         }
         const auto now=QDateTime::currentMSecsSinceEpoch();
-        for(const auto &e:events) {
+        for(const auto &e:reminders) {
             const auto m=e["reminder"].toInt();
             const auto start=e["start"].toInteger();
             if(m<0 || now<start-60000LL*m || now>=e["end"].toInteger()) continue;
             auto key="notified/"+e["id"].toString();
+            if(e.contains("repeat")) key+="/"+QString::number(start);
             auto token=QString::number(start)+"/"+QString::number(m);
             if(prefs.value(key).toString()==token) continue;
             prefs.setValue(key,token);
@@ -339,6 +426,9 @@ static QJsonObject sample(QDate day,int hour,QString title,int color) {
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setApplicationName("MyCal");
+    auto type=app.font();
+    if(type.pointSizeF()>0 && type.pointSizeF()<10) type.setPointSizeF(10);
+    app.setFont(type);
     DesktopUi ui(app);
     try {
         auto args=app.arguments();
@@ -348,13 +438,15 @@ int main(int argc,char **argv) {
                 auto e=sample(QDate(2030,3,17),9,"Café",2);
                 e["start"]=1900000000000LL; e["end"]=1900003600000LL;
                 e["notes"]="日本語"; e["reminder"]=15;
+                e["repeat"]="weekly"; e["until"]="2031-01-15";
                 exchange.save(e);
                 return 0;
             }
             const auto e=exchange.events().first();
-            return e["title"]=="Brunch" && e["reminder"].toInt()==30 && e["start"].toInteger()==1900000000000LL && e["notes"]=="日本語" ? 0 : 6;
+            return e["repeat"]=="weekly" && e["until"]=="2031-01-15" && e["title"]=="Brunch" && e["reminder"].toInt()==30 && e["start"].toInteger()==1900000000000LL && e["notes"]=="日本語" ? 0 : 6;
         }
         if(args.contains("--test")) {
+            if(qEnvironmentVariableIsSet("MYCAL_TEST_DARK")) ui.setThemeMode(ThemeMode::Dark);
             QTemporaryDir tmp;
             if(!tmp.isValid()) return 1;
             const auto day=QDate(2032,9,13);
@@ -370,6 +462,23 @@ int main(int argc,char **argv) {
             peer.sync(shared);
             if(!source.sync(shared) || !source.events().isEmpty()) return 3;
             source.save(sample(day,9,"Team check-in",0));
+            auto standup=sample(day,9,"Standup",0);
+            standup["repeat"]="daily";
+            standup["until"]=day.addDays(4).toString(Qt::ISODate);
+            standup["start"]=at(standup,"start").addSecs(-1800).toMSecsSinceEpoch();
+            standup["end"]=at(standup,"start").addSecs(1800).toMSecsSinceEpoch();
+            source.save(standup);
+            auto copies=expandEvents({standup},day,day.addDays(8));
+            if(copies.size()!=5 || at(copies.last(),"start").date()!=day.addDays(4)) return 18;
+            auto monthly=sample(QDate(2028,1,31),11,"Month end",3);
+            monthly["repeat"]="monthly";
+            auto months=expandEvents({monthly},QDate(2028,1,1),QDate(2028,3,31));
+            if(months.size()!=2 || at(months.last(),"start").date()!=QDate(2028,3,31)) return 19;
+            source.sync(shared);
+            peer.sync(shared);
+            auto copy=expandEvents(peer.events(),day.addDays(3),day.addDays(3));
+            if(copy.isEmpty() || peer.series(copy.first())["start"]!=standup["start"]) return 20;
+            source.save(sample(day.addDays(2),10,"Demo",3));
             source.save(sample(day,12,"Lunch with Nina",1));
             source.save(sample(day,16,"Yoga class",2));
             int i=0;
@@ -383,7 +492,7 @@ int main(int argc,char **argv) {
             test.show();
             app.processEvents();
             if(args.size()==3 && !test.grab().save(args.last())) return 4;
-            auto *mode=test.findChild<QComboBox*>();
+            auto *mode=test.findChild<QTabBar*>();
             if(!mode) return 7;
             mode->setCurrentIndex(1);
             app.processEvents();
@@ -408,13 +517,40 @@ int main(int argc,char **argv) {
             int dx=week->columnWidth(week->currentColumn())/4;
             if(week->eventAt(slot(18)-QPoint(dx,0))==week->eventAt(slot(18)+QPoint(dx,0))) return 14;
             if(week->eventAt(slot(16))!=overnight || !week->eventAt(slot(17)).isEmpty()) return 15;
+            auto drag=[&](int from,int to,bool cancel){
+                clicked={};
+                auto send=[&](QEvent::Type type,int row,Qt::MouseButton button){
+                    QPoint pos=slot(row);
+                    QMouseEvent event(type,pos,week->viewport()->mapToGlobal(pos),button,
+                                      type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,Qt::NoModifier);
+                    QApplication::sendEvent(week->viewport(),&event);
+                };
+                send(QEvent::MouseButtonPress,from,Qt::LeftButton);
+                send(QEvent::MouseMove,to,Qt::NoButton);
+                if(cancel) {
+                    QKeyEvent key(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+                    QApplication::sendEvent(week,&key);
+                }
+                send(QEvent::MouseButtonRelease,to,Qt::LeftButton);
+            };
+            drag(20,22,false);
+            if(at(clicked,"start").time()!=QTime(10,0) || at(clicked,"end").time()!=QTime(11,30)) return 16;
+            drag(22,20,true);
+            if(!clicked.isEmpty()) return 17;
+            week->showWeek(day,{sample(day,9,"A",0),sample(day,9,"B",1),sample(day,9,"C",2)});
+            dx=week->columnWidth(week->currentColumn())/3;
+            for(int i=-1;i<=1;++i) if(week->eventAt(slot(18)+QPoint(i*dx,0))["title"]!=QString(QChar(66+i))) return 21;
             mode->setCurrentIndex(0);
-            QTimer::singleShot(0,[]{
+            QTimer::singleShot(0,[&]{
                 auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
-                if(dialog) dialog->accept();
+                if(dialog) {
+                    if(args.size()==3) dialog->grab().save(QFileInfo(args.last()).absolutePath()+"/MyCal-Editor.png");
+                    dialog->accept();
+                }
             });
-            auto saved=editEvent(&test,source.events().first());
-            return saved && saved->value("title")==source.events().first().value("title") ? 0:5;
+            auto saved=editEvent(&test,peer.series(copy.first()));
+            if(!saved || saved->value("repeat")!="daily" || saved->value("until")!=standup["until"]) return 22;
+            return saved->value("title")==standup["title"] ? 0:5;
         }
         Window w(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
         w.show();

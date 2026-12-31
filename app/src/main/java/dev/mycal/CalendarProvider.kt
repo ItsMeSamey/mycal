@@ -19,7 +19,7 @@ class CalendarProvider : ContentProvider() {
         val app = requireNotNull(context)
         val now = System.currentTimeMillis()
         return MatrixCursor(names).apply {
-            for (event in EventStore(app).events()) if (event.end > now) {
+            for (event in EventStore(app).events().upcoming(now, 128)) {
                 val values = arrayOf<Any>(event.id, event.title, event.start, event.end, event.reminder, event.color)
                 addRow(indices.map { values[it] })
             }
