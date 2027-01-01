@@ -42,3 +42,5 @@ QT_QPA_PLATFORM=offscreen ./build/desktop/MyCal --exchange-test app/build/qt-exc
 ```
 
 Setting `MYCAL_DESKTOP` runs the paired Kotlin and Qt sync test with synthetic API values over stdin and stdout. The two exchange commands around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). The desktop client is C++17 with SmallThingz Qt Widgets.
+
+Release builds use `~/.gradle/release.env` and `RELEASE_STORE_FILE` (default `~/.gradle/release.key`). Without the environment file, release APKs are unsigned.

@@ -14,7 +14,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 private const val RESOURCE = "mycal-v1"
-private val trust = ProviderTrust("com.smallthingz.centeral",
+private val trust = ProviderTrust("app.itsmesamey.mysync",
     "3866bc43d3dd58bc0cfa9c716a93aaa6f34abdfaa7315a3b924079397d1decfe")
 private fun <T> Call<T>.checked(): T = (completion.toCompletableFuture().get() as Result.Ok<T>).value
 
