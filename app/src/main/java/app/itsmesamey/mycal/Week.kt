@@ -2,7 +2,6 @@ package app.itsmesamey.mycal
 
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -10,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.core.graphics.ColorUtils
+import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.icons.MaterialRoundedIcon as Icon
@@ -37,37 +37,8 @@ private fun MainActivity.showNow(grid:LinearLayout, today:LocalDate, index:Int, 
     val half=dp(10).toFloat()
     val radius=dp(5).toFloat()
     val stroke=maxOf(1f,resources.displayMetrics.density*.6f)
-    grid.foreground=object:Drawable() {
-        override fun draw(canvas:Canvas) {
-            val now=LocalDateTime.now()
-            if(now.toLocalDate()!=today || grid.height==0) return
-            val hour=grid.height/24f
-            val y=(now.hour+now.minute/60f)*hour
-            val gutter=grid.getChildAt(0).width.toFloat()
-            val dot=grid.getChildAt(index+1).left.toFloat()+radius
-            val center=y.coerceIn(half,grid.height-half)
-            // Mask the complete hour label when the minute badge overlaps it.
-            pen.color=palette.surface
-            for(h in now.hour..minOf(23,now.hour+1)) {
-                val labelY=maxOf(half,h*hour)
-                if(kotlin.math.abs(center-labelY)<2*half)
-                    canvas.drawRect(0f,labelY-half,gutter,labelY+half,pen)
-            }
-            pen.color=palette.error
-            canvas.drawRect(gutter,y-stroke,grid.width.toFloat(),y+stroke,pen)
-            canvas.drawCircle(dot,y,radius,pen)
-            canvas.drawRoundRect(0f,center-half,gutter,center+half,radius,radius,pen)
-            pen.color=palette.onError
-            val label=now.format(format)
-            pen.textScaleX=1f
-            pen.textScaleX=minOf(1f,(gutter-4*stroke)/pen.measureText(label))
-            canvas.drawText(label,gutter/2f,center-(pen.ascent()+pen.descent())/2f,pen)
-        }
-        override fun setAlpha(alpha:Int) {}
-        override fun setColorFilter(filter:ColorFilter?) {}
-        @Deprecated("Android") override fun getOpacity()=PixelFormat.TRANSLUCENT
-    }
-    nowColumn=grid
+    grid.foreground=WeekNowMarker(grid,today,index,format,pen,palette.surface,palette.error,palette.onError,half,radius,stroke)
+
 }
 
 private val MainActivity.hourHeight get() =
@@ -116,45 +87,41 @@ private fun MainActivity.arrange(slices:List<Slice>,hour:Int) {
 }
 
 
-internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:ScrollView) {
+internal fun MainActivity.week(root:CalendarPage,body:LinearLayout,scroll:ScrollView,pageDate:LocalDate,series:List<Event>,edgeDelta:Int) {
     val locale=resources.configuration.locales[0]
     val today=LocalDate.now()
-    val start=date.with(WeekFields.of(locale).dayOfWeek(),1)
+    val start=pageDate.with(WeekFields.of(locale).dayOfWeek(),1)
     val days=List(7) { start.plusDays(it.toLong()) }
     val end=start.plusWeeks(1).begin()
     val begin=start.begin()
-    val events=store.events().inWindow(begin,end)
+    val events=series.inWindow(begin,end)
     var hour=hourHeight
     val resize=mutableListOf<()->Unit>()
-    val gutter=dp(44)
     val edge=dp(8)
     val palette=ui.colors
-    val names=row().apply { setPadding(edge,0,edge,dp(4)) }
-    val table=swipeGrid().apply { tag="Week grid"; layoutDirection=View.LAYOUT_DIRECTION_LTR }
-    names.layoutDirection=View.LAYOUT_DIRECTION_LTR
-    val rail=FrameLayout(this)
     val full=android.text.format.DateFormat.is24HourFormat(this)
     val hourFormat=DateTimeFormatter.ofPattern(if(full) "HH:mm" else "h a",locale)
+    val labels=List(24) { LocalTime.of(it,0).format(hourFormat) }
+    val railPaint=number("",11,palette.muted).paint
+    // Compact by default, but don't sacrifice labels in large accessibility fonts.
+    val gutter=maxOf(dp(36),kotlin.math.ceil(labels.maxOf(railPaint::measureText)).toInt()+dp(4))
+    val names=row().apply { setPadding(0,0,0,dp(4)) }
+    val table=swipeGrid().apply { tag="Week grid"; layoutDirection=View.LAYOUT_DIRECTION_LTR }
+    names.layoutDirection=View.LAYOUT_DIRECTION_LTR
+    val rail=FrameLayout(this).apply { background=NativeForeground.foregroundBackground(palette.pageControls,palette.surface); translationZ=dp(1).toFloat() }
     for(h in 0..23) {
-        val label=LocalTime.of(h,0).format(hourFormat)
+        val label=labels[h]
         rail.addView(number(label,11,palette.muted).apply {
             if(h>0) translationY=-dp(10).toFloat()
             setAutoSizeTextTypeUniformWithConfiguration(8,11,1,android.util.TypedValue.COMPLEX_UNIT_SP)
         },FrameLayout.LayoutParams(-1,dp(20)).apply { topMargin=h*hour })
     }
-    names.addView(View(this),gutter,1)
+    val headerRail=View(this).apply { background=NativeForeground.foregroundBackground(palette.pageControls,palette.surface); translationZ=dp(1).toFloat() }
+    names.addView(headerRail,gutter,dp(50))
     table.addView(rail,gutter,hour*24)
-    val navigation=row().apply {
-        setPadding(edge,0,edge,0)
-        addView(icon(Icon.ArrowBack,"Previous week") { move(-1) })
-        flex(command("Today") { date=LocalDate.now(); weekOffset=null; render() }.apply { tag="Today" })
-        addView(icon(Icon.ArrowBack,"Next week") { move(1) }.apply { rotation=180f })
-    }
-    root.put(navigation)
-    root.put(names)
     for(day in days) {
-        val chosen=day==date
-        val weight=if(chosen) 2.4f else 1f
+        val chosen=day==pageDate
+        val weight=if(chosen) WeekAxis.weight(weekWidth) else 1f
         val ink=if(day==today || chosen) palette.primary else palette.ink
         names.addView(column().apply {
             tag=day.toString()
@@ -260,11 +227,51 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
     }
     if(today in days) showNow(table,today,days.indexOf(today),full)
     body.setPadding(edge,0,edge,dp(12))
-    body.put(table)
-    val first=events.firstOrNull { it.on(date) }?.let { maxOf(it.start,date.begin()) }
+    var horizontalZoom=weekWidth
+    val selected=days.indexOf(pageDate)
+    var horizontalPending:Float?=null
+    fun horizontal(content:LinearLayout)=WeekHorizontalScroll(this,content) { viewport ->
+        WeekAxis.width(viewport,gutter,horizontalZoom)
+    }
+    val header=horizontal(names).apply { tag="Week header scroll" }
+    val timeline=horizontal(table).apply { tag="Week horizontal scroll" }
+    val linked=WeekScrollLink(header,timeline,headerRail,rail,table) { offset ->
+        if(root.active) weekHorizontalOffset=offset
+    }
+    val windowPosition=IntArray(2)
+    fun localFocus(focusX:Float):Float {
+        (calendarGestureHost ?: root).getLocationInWindow(windowPosition)
+        val windowX=focusX+windowPosition[0]
+        timeline.getLocationInWindow(windowPosition)
+        return (windowX-windowPosition[0]).coerceIn(gutter.toFloat(),maxOf(gutter,timeline.width).toFloat())
+    }
+    fun anchoredOffset():Float? {
+        val day=horizontalGestureAnchor ?: return null
+        val focus=horizontalGestureFocus ?: return null
+        return WeekAxis.toX(day,selected,timeline.width,gutter,horizontalZoom)-localFocus(focus)
+    }
+    var initialHorizontal=true
+    timeline.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ ->
+        val pending=horizontalPending
+        if(pending!=null || initialHorizontal) {
+            horizontalPending=null
+            val target=pending ?: when {
+                // A swipe from the end of one zoomed week enters the start of the next.
+                edgeDelta>0 -> 0f
+                edgeDelta<0 -> maxOf(0,WeekAxis.width(timeline.width,gutter,horizontalZoom)-timeline.width).toFloat()
+                else -> anchoredOffset() ?: weekHorizontalOffset?.toFloat() ?:
+                    (WeekAxis.toX(selected+.5f,selected,timeline.width,gutter,horizontalZoom)-timeline.width/2f)
+            }
+            initialHorizontal=false
+            linked.position(target.roundToInt())
+        }
+    }
+    root.addView(header,LinearLayout.LayoutParams(-1,-2).apply { leftMargin=edge; rightMargin=edge })
+    body.put(timeline)
+    val first=events.firstOrNull { it.on(pageDate) }?.let { maxOf(it.start,pageDate.begin()) }
         ?: events.firstOrNull()?.let { maxOf(it.start,begin) }
     val preferred=when {
-        first==null -> if(today==date) LocalTime.now().hour-2 else 8
+        first==null -> if(today==pageDate) LocalTime.now().hour-2 else 8
         else -> first.local().hour-1
     }
     val offset=weekOffset ?: maxOf(0,preferred*hour-dp(12))
@@ -276,19 +283,49 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
         pending?.let {
             pending=null
             scroll.scrollTo(0,it.roundToInt())
-            weekOffset=scroll.scrollY
+            if(root.active) weekOffset=scroll.scrollY
         }
     }
-    val position=IntArray(2)
-    weekZoom=zoom@{ factor,focusY ->
+    val changeWidth:(Float,Float,Float?)->Unit=width@{ old,next,focusX ->
+        val available=timeline.width
+        val geometryChanged=horizontalZoom!=next
+        if(available>0) {
+            val focal=localFocus(focusX ?: horizontalGestureFocus ?: available*.5f)
+            val first=localFocus(horizontalGestureStartFocus ?: focusX ?: available*.5f)
+            val anchor=horizontalGestureAnchor ?: WeekAxis.toDay((horizontalPending ?: timeline.scrollX.toFloat())+first,
+                selected,available,gutter,old).also {
+                    if(horizontalGestureStartFocus!=null) horizontalGestureAnchor=it
+                }
+            val target=(WeekAxis.toX(anchor,selected,available,gutter,next)-focal)
+                .coerceIn(0f,maxOf(0,WeekAxis.width(available,gutter,next)-available).toFloat())
+            if (!geometryChanged && horizontalPending==null) {
+                if(target.roundToInt()!=timeline.scrollX) linked.position(target.roundToInt())
+                return@width
+            }
+            horizontalPending=target
+        } else if(!geometryChanged) return@width
+        horizontalZoom=next
+        for(container in listOf(names,table)) {
+            val child=container.getChildAt(selected+1)
+            val params=child.layoutParams as LinearLayout.LayoutParams
+            val weight=WeekAxis.weight(next)
+            if(params.weight!=weight) {
+                params.weight=weight
+                child.requestLayout()
+            }
+        }
+        header.requestLayout()
+        timeline.requestLayout()
+    }
+    val changeHeight:(Float,Float)->Unit=zoom@{ factor,focusY ->
         if(!factor.isFinite() || factor<=0f) return@zoom
         weekScale=(weekScale*factor).coerceIn(.6f,2.5f)
         val next=hourHeight
         if(next==hour) return@zoom
-        (root.parent as View).getLocationInWindow(position)
-        val windowY=focusY+position[1]
-        scroll.getLocationInWindow(position)
-        val y=(windowY-position[1]).coerceIn(0f,scroll.height.toFloat())
+        (calendarGestureHost ?: root).getLocationInWindow(windowPosition)
+        val windowY=focusY+windowPosition[1]
+        scroll.getLocationInWindow(windowPosition)
+        val y=(windowY-windowPosition[1]).coerceIn(0f,scroll.height.toFloat())
         val at=((pending ?: scroll.scrollY.toFloat())+y)/hour
         pending=at*next-y
         hour=next
@@ -307,5 +344,19 @@ internal fun MainActivity.week(root:LinearLayout,body:LinearLayout,scroll:Scroll
             scroll.scrollTo(0,offset)
         }
     })
-    scroll.setOnScrollChangeListener { _,_,y,_,_ -> weekOffset=y }
+    scroll.setOnScrollChangeListener { _,_,y,_,_ -> if(root.active) weekOffset=y }
+    root.onActivate={
+        if(today in days) nowColumn=table
+        weekScrollTo={ offset -> horizontalPending=offset.toFloat(); timeline.requestLayout() }
+        weekVerticalScrollTo={ offset ->
+            val generation=calendarInputGeneration
+            restoreWeekVertical(scroll,offset) { root.active && calendarInputGeneration==generation }
+        }
+        weekWidthChanged=changeWidth
+        weekZoom=changeHeight
+        if(horizontalZoom!=weekWidth) changeWidth(horizontalZoom,weekWidth,horizontalGestureFocus)
+        else if(!initialHorizontal) anchoredOffset()?.let { linked.position(it.roundToInt()) }
+        if(!initialHorizontal) weekHorizontalOffset=timeline.scrollX
+        if(scroll.isLaidOut) weekOffset=scroll.scrollY
+    }
 }

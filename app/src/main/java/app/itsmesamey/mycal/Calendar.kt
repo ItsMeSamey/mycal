@@ -42,6 +42,98 @@ class MainActivity : ComponentActivity() {
     var weekly = false
     internal var monthScale=1f
     internal var weekScale=1f
+    internal var weekWidth=WeekAxis.Default
+    internal var weekWidthChanged: ((Float,Float,Float?)->Unit)?=null
+    internal var weekScrollTo: ((Int)->Unit)?=null
+    internal var weekVerticalScrollTo: ((Int)->Unit)?=null
+    internal var horizontalGestureAnchor:Float?=null
+    internal var horizontalGestureStartFocus:Float?=null
+    internal var horizontalGestureFocus:Float?=null
+    internal fun beginHorizontalAnchor(focus:Float) {
+        horizontalGestureAnchor=null
+        horizontalGestureStartFocus=focus
+        horizontalGestureFocus=focus
+    }
+    internal fun endHorizontalAnchor() {
+        horizontalGestureAnchor=null
+        horizontalGestureStartFocus=null
+        horizontalGestureFocus=null
+    }
+    internal var weekHorizontalOffset:Int?=null
+    internal var calendarGestureHost: View?=null
+    private var calendarPageChanged: ((CalendarPage?) -> Unit)?=null
+    private var commitModePreview: ((Boolean)->CalendarPage?)?=null
+    internal var calendarModePreview: ((Boolean,Float)->Unit)?=null
+    private var finishModePreview: (() -> Unit)?=null
+    private var calendarPointerActive=false
+    internal var calendarInputGeneration=0L
+        private set
+    private var calendarMotionActive=false
+    private var pendingCalendarRefresh=false
+    private var pendingModeRefresh=false
+    private var refreshPosted=false
+    private var activePager:CalendarPager?=null
+    internal fun calendarPointer(host:View,active:Boolean) {
+        if(calendarGestureHost!==host) return
+        if(active && !calendarPointerActive) calendarInputGeneration++
+        calendarPointerActive=active
+        if(!active) postCalendarRefresh()
+    }
+    private fun requestCalendarRefresh(mode:Boolean=false) {
+        if(mode) pendingModeRefresh=true else pendingCalendarRefresh=true
+        postCalendarRefresh()
+    }
+    private fun postCalendarRefresh() {
+        if(refreshPosted || calendarPointerActive || calendarMotionActive ||
+            !(pendingCalendarRefresh || pendingModeRefresh)) return
+        refreshPosted=true
+        tasks.post {
+            refreshPosted=false
+            if(!visible || draft!=null || calendarPointerActive || calendarMotionActive) return@post
+            render()
+        }
+    }
+    private fun takePendingMode() {
+        if(!pendingModeRefresh || draft!=null) return
+        pendingModeRefresh=false
+        val incoming=getPreferences(MODE_PRIVATE).getBoolean("weekly",weekly)
+        if(incoming!=weekly) {
+            weekly=incoming
+            weekOffset=null
+            weekHorizontalOffset=null
+        }
+    }
+    internal fun setWeekWidth(width:Float,focusX:Float?=null) {
+        val old=weekWidth
+        if(focusX!=null) horizontalGestureFocus=focusX
+        weekWidth=width.coerceIn(1f,8f)
+        weekWidthChanged?.invoke(old,weekWidth,focusX)
+    }
+    internal fun previewView(week:Boolean) {
+        if (week==weekly) return
+        weekly=week
+        calendarPageChanged?.invoke(commitModePreview?.invoke(week))
+    }
+    internal fun finishHorizontalZoom(initialWeek:Boolean, initialWidth:Float, initialOffset:Int?, initialVerticalOffset:Int?, cancelled:Boolean) {
+        finishModePreview?.invoke()
+        if (cancelled) {
+            setWeekWidth(initialWidth)
+            previewView(initialWeek)
+            weekHorizontalOffset=initialOffset
+            weekOffset=initialVerticalOffset
+            if(initialOffset!=null) weekScrollTo?.invoke(initialOffset)
+            if(initialVerticalOffset!=null) weekVerticalScrollTo?.invoke(initialVerticalOffset)
+        } else if (!weekly && !initialWeek) {
+            // A month gesture that never enters the week must not replace its saved zoom.
+            weekWidth=initialWidth
+        } else if (weekly!=initialWeek) {
+            pendingModeRefresh=false
+            calendarSync.choose(weekly)
+            sync()
+        }
+        endHorizontalAnchor()
+        finishZoom()
+    }
     internal var weekZoom: ((Float,Float)->Unit)?=null
     private var revealDay=false
     private var resizeMonth: (() -> Unit)?=null
@@ -52,7 +144,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     internal fun finishZoom() {
-        getPreferences(MODE_PRIVATE).edit().putFloat("monthScale",monthScale).putFloat("weekScale",weekScale).apply()
+        getPreferences(MODE_PRIVATE).edit().putFloat("monthScale",monthScale).putFloat("weekScale",weekScale).putFloat("weekWidth",weekWidth).apply()
     }
     var weekOffset: Int? = null
     internal var nowColumn: View? = null
@@ -68,7 +160,7 @@ class MainActivity : ComponentActivity() {
     private var visible = false
     private val refresh = object : Runnable {
         override fun run() {
-            if (draft==null && LocalDate.now()!=renderedDay) render()
+            if (draft==null && LocalDate.now()!=renderedDay) requestCalendarRefresh()
             nowColumn?.invalidate()
             tasks.postDelayed(this,60000-System.currentTimeMillis()%60000)
         }
@@ -107,6 +199,7 @@ class MainActivity : ComponentActivity() {
         val prefs=getPreferences(MODE_PRIVATE)
         monthScale=prefs.getFloat("monthScale",1f)
         weekScale=prefs.getFloat("weekScale",1f)
+        weekWidth=prefs.getFloat("weekWidth",WeekAxis.Default).coerceIn(1f,8f)
         if (state!=null) {
             date=LocalDate.ofEpochDay(state.getLong("date"))
             weekly=state.getBoolean("weekly")
@@ -160,14 +253,12 @@ class MainActivity : ComponentActivity() {
     }
     private val localChanges = object : android.database.ContentObserver(tasks) {
         override fun onChange(selfChange: Boolean) {
-            if (visible && draft==null) render()
+            if (visible && draft==null) requestCalendarRefresh()
         }
     }
     private val viewChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs,key ->
         if (key=="weekly" && visible && draft==null && prefs.getBoolean(key,weekly)!=weekly) {
-            weekly=prefs.getBoolean(key,weekly)
-            weekOffset=null
-            render()
+            requestCalendarRefresh(mode=true)
         }
     }
     override fun onPause() {
@@ -188,9 +279,24 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() { release(); super.onDestroy() }
     fun render(direction: Int=0) {
+        takePendingMode()
+        pendingCalendarRefresh=false
+        calendarInputGeneration++
+        calendarPointerActive=false
+        calendarMotionActive=false
+        activePager=null
         release()
         nowColumn=null
         weekZoom=null
+        weekWidthChanged=null
+        weekScrollTo=null
+        weekVerticalScrollTo=null
+        endHorizontalAnchor()
+        calendarGestureHost=null
+        calendarPageChanged=null
+        commitModePreview=null
+        calendarModePreview=null
+        finishModePreview=null
         resizeMonth=null
         renderedDay=LocalDate.now()
         ui=ScreenControls(this,themeMode)
@@ -204,16 +310,69 @@ class MainActivity : ComponentActivity() {
                 store.save(event); undo=null; render(); sync()
             }.apply { tag="Undo" }))
         }
-        val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
-        if (draft!=null) edit(toolbar,body,draft!!) else {
+        if (draft!=null) {
+            edit(toolbar,body,draft!!)
+            val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
+            root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        } else {
             calendarBar(toolbar)
-            if(weekly) week(root,body,scroll) else month(body,scroll)
+            val pageEvents=store.events()
+            lateinit var pager:CalendarPager
+            pager=CalendarPager(this,
+                neighbor={ delta -> calendarPage(shiftedDate(delta),pageEvents,edgeDelta=delta) },
+                settled={ delta ->
+                    if(activePager===pager) {
+                        date=shiftedDate(delta)
+                        calendarPageChanged?.invoke(pager.promoteNeighbor())
+                    }
+                },interaction={ active ->
+                    if(activePager===pager) {
+                        calendarMotionActive=active
+                        if(!active) postCalendarRefresh()
+                    }
+                })
+            activePager=pager
+            root.addView(pager,LinearLayout.LayoutParams(-1,0,1f))
+            calendarPageChanged={ retained ->
+                nowColumn=null
+                weekZoom=null
+                weekWidthChanged=null
+                weekScrollTo=null
+                weekVerticalScrollTo=null
+                resizeMonth=null
+                toolbar.removeAllViews()
+                calendarBar(toolbar)
+                if(retained==null) pager.setPage(calendarPage(date,pageEvents))
+                else retained.activate()
+            }
+            pager.setPage(calendarPage(date,pageEvents))
+            calendarModePreview={ target,progress ->
+                pager.previewMode(target,progress) { calendarPage(date,pageEvents,target) }
+            }
+            finishModePreview={ pager.cancelModePreview() }
+            commitModePreview={ target -> pager.promoteMode(target) }
         }
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val outer=if (draft==null) zoomHost() else FrameLayout(this)
+        calendarGestureHost=outer
         outer.addView(root,FrameLayout.LayoutParams(if(resources.configuration.screenWidthDp>720) dp(720) else -1,-1,Gravity.CENTER_HORIZONTAL))
         transitionTo(outer,direction)
         ui.install(outer)
+    }
+    private fun shiftedDate(delta:Int) =
+        if (weekly) date.plusWeeks(delta.toLong()) else date.plusMonths(delta.toLong())
+
+    private fun calendarPage(pageDate:LocalDate,events:List<Event>,week:Boolean=weekly,edgeDelta:Int=0):CalendarPage {
+        val chrome=ui
+        val pageUi=ScreenControls(this,themeMode,chrome.theme)
+        val root=CalendarPage(this,pageUi::close).apply { orientation=LinearLayout.VERTICAL }
+        val body=column().apply { setPadding(dp(16),dp(4),dp(16),dp(32)) }
+        val scroll=ScrollView(this).apply { addView(body,-1,-2); isVerticalScrollBarEnabled=false }
+        ui=pageUi
+        try {
+            if (week) this.week(root,body,scroll,pageDate,events,edgeDelta) else month(root,body,scroll,pageDate,events)
+        } finally { ui=chrome }
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        return root
     }
     internal fun changeView(week:Boolean) {
         if (week==weekly) return
@@ -252,8 +411,16 @@ class MainActivity : ComponentActivity() {
                 changeView(!weekly)
                 true
             }
-            setOnClickListener { pickDate(date,true) { date=it; weekOffset=null; render() } }
+            androidx.core.view.ViewCompat.addAccessibilityAction(this,if(weekly) "Previous week" else "Previous month") { _,_ -> move(-1); true }
+            androidx.core.view.ViewCompat.addAccessibilityAction(this,if(weekly) "Next week" else "Next month") { _,_ -> move(1); true }
+            setOnClickListener { pickDate(date,true) { date=it; weekOffset=null; weekHorizontalOffset=null; render() } }
         })
+        bar.addView(icon(Icon.RestartAlt,"Today") {
+            date=LocalDate.now()
+            weekOffset=null
+            weekHorizontalOffset=null
+            if(calendarPageChanged!=null) calendarPageChanged?.invoke(null) else render()
+        }.apply { tag="Today" })
         bar.addView(icon(Icon.Add,"Add event",::create))
     }
     internal fun swipeGrid(): LinearLayout = object : LinearLayout(this) {
@@ -261,50 +428,28 @@ class MainActivity : ComponentActivity() {
             override fun dispatchDraw(canvas:Canvas) {
                 if (orientation==VERTICAL && monthScale>1f) {
                     rule.alpha=(minOf(1f,monthScale-1f)*100).roundToInt()
-                    for (i in 3 until childCount) {
+                    for (i in 2 until childCount) {
                         val y=getChildAt(i).top.toFloat()
                         canvas.drawLine(paddingLeft.toFloat(),y,(width-paddingRight).toFloat(),y,rule)
                     }
                 }
                 super.dispatchDraw(canvas)
             }
-            var x0=0f
-            var y0=0f
-            var swipe=false
-            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-                if (e.actionMasked==MotionEvent.ACTION_DOWN) { x0=e.x; y0=e.y; swipe=false }
-                if (e.actionMasked==MotionEvent.ACTION_MOVE && abs(e.x-x0)>dp(18) && abs(e.x-x0)>abs(e.y-y0)) {
-                    swipe=true
-                    parent.requestDisallowInterceptTouchEvent(true)
-                }
-                return swipe
-            }
-            override fun onTouchEvent(e: MotionEvent): Boolean {
-                if (!swipe) return super.onTouchEvent(e)
-                if (e.actionMasked==MotionEvent.ACTION_UP && abs(e.x-x0)>dp(44)) move(if(e.x<x0) 1 else -1)
-                return true
-            }
         }
-    private fun month(body: LinearLayout,scroll:ScrollView) {
+    private fun month(owner:CalendarPage,body: LinearLayout,scroll:ScrollView,pageDate:LocalDate,events:List<Event>) {
         val today=LocalDate.now()
-        val events=store.events()
         val locale=resources.configuration.locales[0]
-        val first=date.withDayOfMonth(1)
+        val first=pageDate.withDayOfMonth(1)
         val week=WeekFields.of(locale).firstDayOfWeek
         val start=first.minusDays(Math.floorMod(first.dayOfWeek.value-week.value,7).toLong())
         val grid=swipeGrid().apply { orientation=LinearLayout.VERTICAL; setPadding(dp(4),dp(6),dp(4),dp(8)) }
-        grid.put(row().apply {
-            addView(icon(Icon.ArrowBack,"Previous month") { move(-1) })
-            flex(command("Today") { date=today; render() })
-            addView(icon(Icon.ArrowBack,"Next month") { move(1) }.apply { rotation=180f })
-        })
         grid.put(row().apply {
             repeat(7) { i -> flex(number(week.plus(i.toLong()).getDisplayName(TextStyle.SHORT,locale),12,ui.colors.muted),dp(28)) }
         })
         val monthEnd=first.plusMonths(1).plusDays(7).begin()
         val monthStart=start.begin()
         val visibleEvents=events.inWindow(monthStart,monthEnd)
-        val weeks=((first.toEpochDay()-start.toEpochDay()+date.lengthOfMonth()+6)/7).toInt()
+        val weeks=((first.toEpochDay()-start.toEpochDay()+pageDate.lengthOfMonth()+6)/7).toInt()
         val cells=mutableListOf<(Int)->Unit>()
         repeat(weeks) { w -> grid.put(row().apply {
             repeat(7) { i ->
@@ -312,11 +457,11 @@ class MainActivity : ComponentActivity() {
                 val from=d.begin()
                 val to=d.plusDays(1).begin()
                 val entries=visibleEvents.filter { it.start<to && it.end>from }
-                val selected=d==date
+                val selected=d==pageDate
                 val ink=when {
                     selected -> ui.colors.onPrimary
                     d==today -> ui.colors.primary
-                    d.month!=date.month -> ui.colors.outline
+                    d.month!=pageDate.month -> ui.colors.outline
                     else -> ui.colors.ink
                 }
                 val cell=column().apply {
@@ -342,7 +487,7 @@ class MainActivity : ComponentActivity() {
         val compact=dp(if(resources.configuration.screenHeightDp<740) 44 else 50)
         var previous=0
         fun resize() {
-            val available=scroll.height-dp(4)-grid.paddingTop-grid.paddingBottom-grid.getChildAt(0).height-grid.getChildAt(1).height
+            val available=scroll.height-dp(4)-grid.paddingTop-grid.paddingBottom-grid.getChildAt(0).height
             val full=maxOf(dp(60),available/weeks)
             val height=compact+((full-compact)*(monthScale-1f)*.5f).roundToInt()
             if (height!=previous) {
@@ -350,22 +495,24 @@ class MainActivity : ComponentActivity() {
                 previous=height
             }
         }
-        resizeMonth=::resize
+        owner.onActivate={
+            resizeMonth=::resize
+            if (revealDay) {
+                revealDay=false
+                scroll.post { scroll.smoothScrollTo(0,grid.height-dp(50)) }
+            }
+        }
         scroll.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> resize() }
         resize()
-        if (revealDay) {
-            revealDay=false
-            scroll.post { scroll.smoothScrollTo(0,grid.height-dp(50)) }
-        }
-        val active=visibleEvents.filter { it.on(date) }
-        val tomorrow=date.plusDays(1).begin()
+        val active=visibleEvents.filter { it.on(pageDate) }
+        val tomorrow=pageDate.plusDays(1).begin()
         val upcoming=events.upcoming(tomorrow,12,ongoing=false)
-        body.put(ui.text(date.format(DateTimeFormatter.ofPattern("EEEE d",locale)),TITLE_LARGE),16)
+        body.put(ui.text(pageDate.format(DateTimeFormatter.ofPattern("EEEE d",locale)),TITLE_LARGE),16)
         if (active.isEmpty()) body.put(command("Add event",true,::create),12)
-        active.forEach { body.put(eventCard(it),10) }
+        active.forEach { body.put(eventCard(it,day=pageDate),10) }
         if (upcoming.isNotEmpty()) {
             body.put(ui.text("Upcoming",TITLE_MEDIUM,muted=true),22)
-            upcoming.forEach { body.put(eventCard(it,true),10) }
+            upcoming.forEach { body.put(eventCard(it,true,pageDate),10) }
         }
     }
     private fun monthCell(cell:LinearLayout,day:LocalDate,ink:Int,marked:Boolean,entries:List<Event>):(Int)->Unit {
@@ -414,9 +561,9 @@ class MainActivity : ComponentActivity() {
     fun number(s:String,size:Int,ink:Int) = NativeText(this,ui.colors.pageControls,NativeTextStyle(sizeSp=size.toFloat(),weight=550)).apply {
         text=s; gravity=Gravity.CENTER; setTextColor(ink); maxLines=1
     }
-    private fun eventCard(event: Event, future: Boolean=false): View {
+    private fun eventCard(event: Event, future: Boolean=false, day:LocalDate=date): View {
         val end=event.end.local()
-        val dates=if(future || event.start<date.begin()) event.start.local().format(DateTimeFormatter.ofPattern("MMM d · ")) else ""
+        val dates=if(future || event.start<day.begin()) event.start.local().format(DateTimeFormatter.ofPattern("MMM d · ")) else ""
         val until=if(end.toLocalDate()==event.start.local().toLocalDate()) "" else end.format(DateTimeFormatter.ofPattern("MMM d "))
         val range=dates+time(event.start)+" – "+until+time(event.end)
         val reminder=if(event.reminder<0) null else ui.text(reminderText(event.reminder),LABEL_MEDIUM,muted=true)
@@ -613,7 +760,7 @@ class MainActivity : ComponentActivity() {
             undo=stored
             closePanel()
             sync()
-            tasks.postDelayed({ if(undo===stored) { undo=null; if(visible && draft==null) render() } },10000)
+            tasks.postDelayed({ if(undo===stored) { undo=null; if(visible && draft==null) requestCalendarRefresh() } },10000)
         }.apply { tag="Delete" },8)
     }
 }

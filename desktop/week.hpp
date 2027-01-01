@@ -9,6 +9,7 @@
 #include <QToolTip>
 #include <smallthingz/ui.hpp>
 #include <functional>
+#include "calendar_geometry.hpp"
 #include <smallthingz/desktop_ui.hpp>
 using smallthingz::ChromePalette::mix;
 
@@ -19,7 +20,7 @@ public:
         setSectionsClickable(axis==Qt::Horizontal);
     }
     QSize sizeHint() const override {
-        return {fontMetrics().horizontalAdvance("00:00")+28,fontMetrics().height()*2+34};
+        return {fontMetrics().horizontalAdvance("00:00")+12,fontMetrics().height()*2+34};
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(viewport());
@@ -31,7 +32,7 @@ public:
             p.setPen(muted);
             for(int i=0;i<count();i+=2) {
                 int y=sectionViewportPosition(i);
-                p.drawText(QRect(0,i?y-11:y,width()-12,22),Qt::AlignVCenter|Qt::AlignRight,QTime(i/2,0).toString("HH:mm"));
+                p.drawText(QRect(0,i?y-11:y,width()-5,22),Qt::AlignVCenter|Qt::AlignRight,QTime(i/2,0).toString("HH:mm"));
             }
             return;
         }
@@ -43,8 +44,8 @@ public:
             f.setWeight(QFont::DemiBold);
             p.setFont(f);
             p.setPen(active||today ? accent : muted);
-            p.drawText(QRect(x,4,w,h/3),Qt::AlignCenter,locale().toString(d,"ddd").toUpper());
-            int size=h/2;
+            p.drawText(QRect(x,4,w,h/3),Qt::AlignCenter,p.fontMetrics().elidedText(locale().toString(d,"ddd").toUpper(),Qt::ElideRight,w));
+            int size=qMin(h/2,w-2);
             QRect box(x+(w-size)/2,h-size-5,size,size);
             if(active) { p.setPen(Qt::NoPen); p.setBrush(accent); p.drawEllipse(box); }
             if(today && !active) { p.setBrush(Qt::NoBrush); p.setPen(accent); p.drawEllipse(box); }
@@ -64,23 +65,16 @@ class WeekGrid final : public QTableWidget {
     };
     QList<Block> blocks;
     QLabel *corner=nullptr;
+    qreal widthFactor=1.0;
     // Only a busy day needs additional width. Keep other days readable.
     void fitDays() {
         if(!first.isValid()) return;
-        int minWidth[7]={};
+        std::array<int,7> minWidth{};
         for(auto &b:blocks) minWidth[b.col]=qMax(minWidth[b.col],b.lanes*(fontMetrics().horizontalAdvance("00:00")+32));
-        int remaining=viewport()->width(), count=7;
-        bool fixed[7]={};
-        while(count>0) {
-            int largest=-1;
-            for(int c=0;c<7;++c)
-                if(!fixed[c] && (largest<0 || minWidth[c]>minWidth[largest])) largest=c;
-            int width=qMax(minWidth[largest],remaining/count);
-            fixed[largest]=true;
-            setColumnWidth(largest,width);
-            remaining-=width;
-            --count;
-        }
+        // Crowded days receive spare width but never force an overflow at the
+        // fully zoomed-out week size.
+        const auto widths=calendarGeometry::dayWidths(viewport()->width(),horizontalHeader()->minimumSectionSize(),widthFactor,minWidth);
+        for(int c=0;c<7;++c) if(columnWidth(c)!=widths[c]) setColumnWidth(c,widths[c]);
     }
     QIcon cycle=smallthingz::systemIcon(*this,"view-refresh",QStyle::SP_BrowserReload);
     QDate first;
@@ -146,7 +140,7 @@ public:
         corner->raise();
         smallthingz::useSlimBar(verticalScrollBar());
         connect(horizontalHeader(),&QHeaderView::sectionClicked,this,[this](int c){setCurrentCell(currentRow(),c);});
-        horizontalHeader()->setMinimumSectionSize(fontMetrics().horizontalAdvance("Wed 28")+18);
+        horizontalHeader()->setMinimumSectionSize(fontMetrics().horizontalAdvance("28")+10);
         horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         verticalHeader()->setDefaultSectionSize(qMax(30,fontMetrics().height()+12));
@@ -155,11 +149,42 @@ public:
         for(int i=0;i<48;++i) times << (i%2 ? QString() : QTime(i/2,0).toString("HH:mm"));
         setVerticalHeaderLabels(times);
         setVerticalScrollMode(ScrollPerPixel);
+        setHorizontalScrollMode(ScrollPerPixel);
         setFrameShape(QFrame::NoFrame);
         setSelectionMode(SingleSelection);
         setEditTriggers(NoEditTriggers);
         setShowGrid(false);
     }
+    struct FocalDay {
+        int col=-1;
+        qreal fraction=0;
+        bool valid() const { return col>=0 && col<7; }
+    };
+    FocalDay focalDay(int x) const {
+        if(viewport()->width()<=0) return {};
+        x=qBound(0,x,viewport()->width()-1);
+        const int col=columnAt(x);
+        if(col<0) return {};
+        return {col,qBound(0.,qreal(x-columnViewportPosition(col))/qMax(1,columnWidth(col)),1.)};
+    }
+    void setWidthFactor(qreal factor,int focal=-1,FocalDay anchor={-1,0}) {
+        const auto next=qBound(1.,factor,7.);
+        if(next==widthFactor && !anchor.valid()) return;
+        if(focal<0) focal=columnViewportPosition(currentColumn())+columnWidth(currentColumn())/2;
+        focal=qBound(0,focal,qMax(0,viewport()->width()-1));
+        if(!anchor.valid()) anchor=focalDay(focal);
+        if(next!=widthFactor) {
+            widthFactor=next;
+            fitDays();
+            doItemsLayout();
+        }
+        if(anchor.valid()) {
+            const int difference=columnViewportPosition(anchor.col)+qRound(anchor.fraction*columnWidth(anchor.col))-focal;
+            horizontalScrollBar()->setValue(horizontalScrollBar()->value()+(isRightToLeft()?-difference:difference));
+        }
+        viewport()->update();
+    }
+    qreal dayWidthFactor() const {return widthFactor;}
     QDate dateAt(int col) const {return first.addDays(col);}
     void showWeek(QDate day,const QList<QJsonObject> &events) {
         const QSignalBlocker block(this);

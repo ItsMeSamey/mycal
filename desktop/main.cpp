@@ -5,6 +5,12 @@
 #include <QStandardPaths>
 #include <QJsonArray>
 #include <QPainter>
+#include <QWheelEvent>
+#include <QNativeGestureEvent>
+#include <QVariantAnimation>
+#include <QEventLoop>
+#include "calendar_geometry_test.hpp"
+#include <cmath>
 #include <QThreadPool>
 #include <QMessageBox>
 #include <QTimer>
@@ -12,7 +18,6 @@
 #include <QTableWidget>
 #include <QListWidget>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QDateEdit>
 #include <QCalendarWidget>
 #include <QSettings>
@@ -121,12 +126,60 @@ public:
     }
 };
 
+/** Owns outer page geometry explicitly; the pages' own internal layouts can
+ * freely reflow without the former QStackedLayout reclaiming swipe translation. */
+class CalendarViewport final : public QWidget {
+    QList<QWidget*> pages;
+    int selected=-1;
+public:
+    CalendarViewport() {setObjectName("Calendar viewport");setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);}
+    void addWidget(QWidget *page) {
+        page->setParent(this);
+        pages.append(page);
+        page->setGeometry(rect());
+        if(selected<0) {selected=0;page->show();} else page->hide();
+    }
+    QWidget *currentWidget() const {return pages.value(selected,nullptr);}
+    void setCurrentIndex(int index) {
+        if(index==selected || index<0 || index>=pages.size())return;
+        if(auto *old=currentWidget())old->hide();
+        selected=index;
+        auto *page=currentWidget();
+        page->setGeometry(rect());
+        page->show();page->raise();
+    }
+    void promote(QWidget *destination) {
+        auto *old=currentWidget();
+        if(!old || old==destination)return;
+        const auto policy=old->focusPolicy();
+        old->hide();
+        pages[selected]=destination;
+        destination->setParent(this);
+        destination->setAttribute(Qt::WA_TransparentForMouseEvents,false);
+        destination->setFocusPolicy(policy);
+        destination->setGeometry(rect());
+        destination->show();destination->raise();
+        old->deleteLater();
+    }
+    QSize sizeHint() const override {
+        QSize out;for(auto *page:pages)out=out.expandedTo(page->sizeHint());return out;
+    }
+    QSize minimumSizeHint() const override {
+        QSize out;for(auto *page:pages)out=out.expandedTo(page->minimumSizeHint());return out;
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        for(auto *page:pages)page->resize(size());
+    }
+};
+
 class Window final : public QMainWindow {
     EventStore store;
     QSettings prefs;
     QTableWidget *grid=new QTableWidget(6,7);
     WeekGrid *week=new WeekGrid;
-    QStackedWidget *views=new QStackedWidget;
+    CalendarViewport *views=new CalendarViewport;
     QTabBar *mode=new QTabBar;
     QListWidget *agenda=new QListWidget;
     Pane *side=new Pane("",agenda);
@@ -145,6 +198,26 @@ class Window final : public QMainWindow {
     int attempts=0;
     QDate alertDay;
     QList<QJsonObject> series, events, reminders;
+    QWidget *preview=nullptr;
+    int previewDelta=0;
+    qreal pageOffset=0;
+    calendarGeometry::HorizontalScale horizontalScale;
+    QVariantAnimation pageSnap;
+    QTimer wheelEnd;
+    bool zooming=false, zoomInitialWeek=false, deferredRefresh=false, deferredMode=false;
+    bool pageGesture=false;
+    WeekGrid::FocalDay zoomAnchor;
+    int zoomFocal=0,zoomInitialX=0,zoomInitialY=0,zoomInitialRow=0;
+    qreal zoomInitialWidth=1;
+    QTimer zoomEnd;
+    QWidget *modeSurface=nullptr;
+    bool modeTarget=false;
+    qreal modeProgress=0;
+    QVariantAnimation modeSnap;
+    qreal direction() const {return isRightToLeft() ? -1. : 1.;}
+    QDate shiftedDate(int delta) const {
+        return mode->currentIndex() ? day.addDays(7*delta) : day.addMonths(delta);
+    }
 public:
     ~Window() override {
         stopping=true;
@@ -190,14 +263,14 @@ public:
         tools->addSpacing(6);
         connect(calendar,&QCalendarWidget::clicked,this,[this,popup](QDate d){popup->hide(); select(d);});
         connect(calendar,&QCalendarWidget::activated,this,[this,popup](QDate d){popup->hide(); select(d);});
-        auto *prev=action("Previous month","go-previous",QStyle::SP_ArrowLeft,Qt::Key_PageUp,[this]{movePage(-1);});
-        auto *goToday=new QPushButton("Today");
-        goToday->setMaximumWidth(64);
-        goToday->setFlat(true);
-        tools->addWidget(goToday);
-        connect(goToday,&QPushButton::clicked,this,[this]{select(QDate::currentDate());});
-        goToday->setShortcut(QKeySequence("Ctrl+T"));
-        auto *next=action("Next month","go-next",QStyle::SP_ArrowRight,Qt::Key_PageDown,[this]{movePage(1);});
+        auto shortcut=[this](const QKeySequence &key,int delta){
+            auto *action=new QAction(this);
+            action->setShortcut(key);
+            connect(action,&QAction::triggered,this,[this,delta]{movePage(delta);});
+            addAction(action);
+        };
+        shortcut(Qt::Key_PageUp,-1);
+        shortcut(Qt::Key_PageDown,1);
         tools->addStretch();
         mode->setAccessibleName("Calendar view");
         mode->setDrawBase(false);
@@ -225,6 +298,7 @@ public:
         syncAction=menu->addAction("Sync now with MySync",this,[this]{requestSync();});
         tools->addWidget(more);
         tools->addSpacing(8);
+        action("Today","go-jump-today",QStyle::SP_BrowserReload,QKeySequence("Ctrl+T"),[this]{select(QDate::currentDate());});
         auto *create=new QPushButton("+  New event");
         connect(create,&QPushButton::clicked,this,[this]{edit({});});
         create->setShortcut(QKeySequence::New);
@@ -238,27 +312,49 @@ public:
         auto *split=new QSplitter;
         split->setChildrenCollapsible(false);
         host->box()->addWidget(split,1);
-        grid->setHorizontalHeader(new FlatHeader(grid));
-        auto weekdayFont=grid->font();
-        weekdayFont.setWeight(QFont::DemiBold);
-        grid->horizontalHeader()->setFont(weekdayFont);
-        grid->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
-        grid->horizontalHeader()->setHighlightSections(false);
-        grid->horizontalHeader()->setMinimumSectionSize(grid->fontMetrics().horizontalAdvance("+9 more")+18);
-        grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        grid->verticalHeader()->setMinimumSectionSize(2*(grid->fontMetrics().height()+4)+6);
-        grid->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        grid->verticalHeader()->hide();
-        grid->setShowGrid(false);
-        grid->setFrameShape(QFrame::NoFrame);
-        grid->setSelectionMode(QAbstractItemView::SingleSelection);
-        grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        grid->setMouseTracking(true);
-        grid->viewport()->installEventFilter(this);
-        grid->setItemDelegate(new DayCell(grid));
-        QStringList days;
-        for(int i=0;i<7;++i) days<<locale().standaloneDayName((locale().firstDayOfWeek()-1+i)%7+1,QLocale::ShortFormat);
-        grid->setHorizontalHeaderLabels(days);
+        configureMonth(grid);
+        bindMonth(grid);
+        bindWeek(week);
+        views->installEventFilter(this);
+        wheelEnd.setSingleShot(true);
+        connect(&wheelEnd,&QTimer::timeout,this,[this]{finishPage();});
+        zoomEnd.setSingleShot(true);
+        connect(&zoomEnd,&QTimer::timeout,this,[this]{endZoom();});
+        connect(&modeSnap,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){displayMode(v.toReal());});
+        connect(&modeSnap,&QVariantAnimation::finished,this,[this]{clearModePreview();flushDeferred();});
+        connect(&pageSnap,&QVariantAnimation::valueChanged,this,[this](const QVariant &v){displayOffset(v.toReal());});
+        connect(&pageSnap,&QVariantAnimation::finished,this,[this]{
+            const auto delta=std::abs(pageOffset)>views->width()*.9 ? previewDelta : 0;
+            int x=-1,y=-1,row=-1;
+            const auto targetDate=delta?shiftedDate(delta):QDate();
+            QWidget *destination=delta?preview:nullptr;
+            if(auto *target=dynamic_cast<WeekGrid*>(destination)) {
+                x=target->horizontalScrollBar()->value();
+                y=target->verticalScrollBar()->value();
+                row=target->currentRow();
+            }
+            if(destination)preview=nullptr;
+            clearPreview();
+            if(delta) {
+                if(destination) {
+                    // The exact mounted adjacent page becomes active only after
+                    // the wheel sequence has ended. Its rows, viewport and paint
+                    // state survive; the old input owner is retired.
+                    if(mode->currentIndex()) week=static_cast<WeekGrid*>(destination);
+                    else grid=static_cast<QTableWidget*>(destination);
+                    views->promote(destination);
+                    if(mode->currentIndex())bindWeek(week); else bindMonth(grid);
+                }
+                select(targetDate,destination!=nullptr);
+                if(x>=0 && mode->currentIndex()) {
+                    week->setCurrentCell(row,week->currentColumn());
+                    week->horizontalScrollBar()->setValue(x);
+                    week->verticalScrollBar()->setValue(y);
+                }
+                if(destination)destination->setFocus();
+            }
+            flushDeferred();
+        });
         views->addWidget(grid);
         views->addWidget(week);
         split->addWidget(views);
@@ -268,23 +364,14 @@ public:
         agenda->setItemDelegate(new SummaryDelegate(agenda));
         agenda->setFrameShape(QFrame::NoFrame);
         compact(*agenda);
-        connect(grid,&QTableWidget::currentCellChanged,this,[this](int r,int c,int,int){
-            if(r>=0 && c>=0) select(grid->item(r,c)->data(Qt::UserRole).toDate());
-        });
-        connect(grid,&QTableWidget::cellActivated,this,[this](int,int){edit({});});
-        week->color=category;
-        week->open=[this](QJsonObject e){edit(e);};
-        connect(week,&QTableWidget::currentCellChanged,this,[this](int,int col,int,int){
-            if(col>=0 && week->dateAt(col)!=day) select(week->dateAt(col));
-        });
-        auto switchView=[this,prev,next](int index){
+        auto switchView=[this](int index){
+            clearPreview();
+            clearModePreview();
             views->setCurrentIndex(index);
-            if (!applyingView) {
+            if (!applyingView && !zooming) {
                 calendarSync::choose(prefs,index==1);
                 requestSync();
             }
-            prev->setText(index ? "Previous week" : "Previous month");
-            next->setText(index ? "Next week" : "Next month");
             bool shown=prefs.value(index?"weekAgenda":"monthAgenda",false).toBool();
             side->setVisible(shown);
             agendaAction->setChecked(shown);
@@ -315,7 +402,286 @@ public:
         applyingView=false;
     }
 
+    void bindMonth(QTableWidget *page) {
+        page->viewport()->installEventFilter(this);
+        connect(page,&QTableWidget::currentCellChanged,this,[this,page](int r,int c,int,int){
+            if(page==grid && r>=0 && c>=0) select(page->item(r,c)->data(Qt::UserRole).toDate());
+        });
+        connect(page,&QTableWidget::cellActivated,this,[this,page](int,int){if(page==grid)edit({});});
+    }
+    void bindWeek(WeekGrid *page) {
+        page->viewport()->installEventFilter(this);
+        page->horizontalHeader()->viewport()->installEventFilter(this);
+        page->color=category;
+        page->open=[this,page](QJsonObject e){if(page==week)edit(e);};
+        connect(page,&QTableWidget::currentCellChanged,this,[this,page](int,int col,int,int){
+            if(page==week && col>=0 && page->dateAt(col)!=day) select(page->dateAt(col));
+        });
+    }
+    void configureMonth(QTableWidget *grid) {
+        grid->setHorizontalHeader(new FlatHeader(grid));
+        auto weekdayFont=grid->font();
+        weekdayFont.setWeight(QFont::DemiBold);
+        grid->horizontalHeader()->setFont(weekdayFont);
+        grid->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+        grid->horizontalHeader()->setHighlightSections(false);
+        grid->horizontalHeader()->setMinimumSectionSize(grid->fontMetrics().horizontalAdvance("+9 more")+18);
+        grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        grid->verticalHeader()->setMinimumSectionSize(2*(grid->fontMetrics().height()+4)+6);
+        grid->verticalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        grid->verticalHeader()->hide();
+        grid->setShowGrid(false);
+        grid->setFrameShape(QFrame::NoFrame);
+        grid->setSelectionMode(QAbstractItemView::SingleSelection);
+        grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        grid->setMouseTracking(true);
+        grid->setItemDelegate(new DayCell(grid));
+        QStringList days;
+        for(int i=0;i<7;++i) days<<locale().standaloneDayName((locale().firstDayOfWeek()-1+i)%7+1,QLocale::ShortFormat);
+        grid->setHorizontalHeaderLabels(days);
+    }
+    bool interacting() const {return zooming || pageGesture || pageOffset!=0 || modeSurface;}
+    void flushDeferred() {
+        if(interacting()) return;
+        if(deferredMode) {
+            deferredMode=false;
+            applyingView=true;
+            mode->setCurrentIndex(prefs.value("week",false).toBool()?1:0);
+            applyingView=false;
+        }
+        if(deferredRefresh) {deferredRefresh=false;select(day);}
+    }
+    void clearPreview() {
+        wheelEnd.stop();
+        pageSnap.stop();
+        if(auto *actual=views->currentWidget()) actual->move(0,0);
+        if(preview) {delete preview; preview=nullptr;}
+        previewDelta=0;
+        pageOffset=0;
+        pageGesture=false;
+    }
+    QWidget *createPreview(bool weekly,QDate target,const QList<QJsonObject> &upcoming,int delta=0) {
+        QWidget *result;
+        if(weekly) {
+            auto *page=new WeekGrid;
+            page->setParent(views);
+            page->color=category;
+            page->resize(views->size());
+            page->setWidthFactor(mode->currentIndex()?week->dayWidthFactor():1.);
+            page->showWeek(target,upcoming);
+            if(mode->currentIndex()) page->setCurrentCell(qMax(0,week->currentRow()),page->currentColumn());
+            result=page;
+        } else {
+            auto *page=new QTableWidget(6,7,views);
+            configureMonth(page);
+            fillMonth(page,target,upcoming);
+            result=page;
+        }
+        result->resize(views->size());
+        result->setAttribute(Qt::WA_TransparentForMouseEvents);
+        result->setFocusPolicy(Qt::NoFocus);
+        result->show();
+        if(auto *page=dynamic_cast<WeekGrid*>(result)) {
+            page->doItemsLayout();
+            auto *horizontal=page->horizontalScrollBar();
+            horizontal->setValue(delta>0?horizontal->minimum():delta<0?horizontal->maximum():week->horizontalScrollBar()->value());
+            if(delta==0 && zooming && zoomAnchor.valid()) page->setWidthFactor(horizontalScale.width(),zoomFocal,zoomAnchor);
+            page->verticalScrollBar()->setValue(week->verticalScrollBar()->value());
+        }
+        return result;
+    }
+    void displayOffset(qreal offset) {
+        if(!views->width()) return;
+        pageOffset=qBound(-qreal(views->width()),offset,qreal(views->width()));
+        const int delta=pageOffset<0 ? int(direction()) : pageOffset>0 ? -int(direction()) : 0;
+        if(delta!=previewDelta) {
+            if(preview) {delete preview; preview=nullptr;}
+            previewDelta=delta;
+            if(delta) {
+                const auto target=shiftedDate(delta);
+                if(!target.isValid()) return;
+                auto upcoming=expandEvents(series,target.addDays(-42),target.addDays(42));
+                preview=createPreview(mode->currentIndex(),target,upcoming,delta);
+            }
+        }
+        views->currentWidget()->move(qRound(pageOffset),0);
+        if(preview) {
+            preview->move(qRound(pageOffset+previewDelta*direction()*views->width()),0);
+            preview->raise();
+        }
+    }
+    void finishPage() {
+        if(!pageOffset) {flushDeferred();return;}
+        const int delta=std::abs(pageOffset)>views->width()*.24 ? previewDelta : 0;
+        pageSnap.stop();
+        pageSnap.setStartValue(pageOffset);
+        pageSnap.setEndValue(-delta*direction()*views->width());
+        pageSnap.setDuration(140);
+        pageSnap.setEasingCurve(QEasingCurve::OutCubic);
+        pageSnap.start();
+    }
+    void clearModePreview() {
+        modeSnap.stop();
+        if(auto *actual=views->currentWidget()) actual->move(0,0);
+        if(modeSurface) {delete modeSurface; modeSurface=nullptr;}
+        modeProgress=0;
+    }
+    void displayMode(qreal progress) {
+        if(!modeSurface) return;
+        modeProgress=qBound(0.,progress,1.);
+        const auto distance=(modeTarget?-1:1)*views->height();
+        views->currentWidget()->move(0,qRound(distance*modeProgress));
+        modeSurface->move(0,qRound(distance*(modeProgress-1.)));
+        modeSurface->raise();
+    }
+    void previewMode(bool target,qreal progress) {
+        modeSnap.stop();
+        if(progress<=0) {if(modeSurface) clearModePreview();return;}
+        if(!modeSurface || modeTarget!=target) {
+            clearPreview();
+            clearModePreview();
+            modeTarget=target;
+            modeSurface=createPreview(target,day,events);
+        }
+        if(target && zooming && zoomAnchor.valid())
+            if(auto *page=dynamic_cast<WeekGrid*>(modeSurface)) page->setWidthFactor(horizontalScale.width(),zoomFocal,zoomAnchor);
+        displayMode(progress);
+    }
+    void beginZoom(int focal) {
+        clearPreview();
+        clearModePreview();
+        zooming=true;
+        zoomInitialWeek=mode->currentIndex();
+        zoomInitialWidth=week->dayWidthFactor();
+        zoomInitialX=week->horizontalScrollBar()->value();
+        zoomInitialY=week->verticalScrollBar()->value();
+        zoomInitialRow=week->currentRow();
+        zoomFocal=focal;
+        zoomAnchor=zoomInitialWeek?week->focalDay(focal):WeekGrid::FocalDay{};
+        horizontalScale.begin(zoomInitialWeek,zoomInitialWidth);
+    }
+    void cancelZoom() {
+        if(!zooming) return;
+        zoomEnd.stop();
+        clearModePreview();
+        // Keep zooming set while restoring mode, so a cancelled gesture never
+        // publishes an intermediate preference revision.
+        mode->setCurrentIndex(zoomInitialWeek?1:0);
+        week->setWidthFactor(zoomInitialWidth);
+        if(zoomInitialRow>=0 && week->currentColumn()>=0)
+            week->setCurrentCell(zoomInitialRow,week->currentColumn());
+        week->horizontalScrollBar()->setValue(zoomInitialX);
+        week->verticalScrollBar()->setValue(zoomInitialY);
+        zooming=false;
+        zoomAnchor={};
+        flushDeferred();
+    }
+    void endZoom() {
+        if(!zooming) return;
+        zoomEnd.stop();
+        zooming=false;
+        zoomAnchor={};
+        if(modeSurface) {
+            modeSnap.setStartValue(modeProgress);
+            modeSnap.setEndValue(0.);
+            modeSnap.setDuration(110);
+            modeSnap.setEasingCurve(QEasingCurve::OutCubic);
+            modeSnap.start();
+        }
+        if(zoomInitialWeek!=bool(mode->currentIndex())&&!applyingView) {
+            deferredMode=false;
+            calendarSync::choose(prefs,mode->currentIndex()==1);
+            requestSync();
+        }
+        flushDeferred();
+    }
+    void horizontalZoom(qreal factor,int focal) {
+        if(!std::isfinite(factor) || factor<=0) return;
+        zoomFocal=focal;
+        horizontalScale.advance(factor);
+        if(mode->currentIndex()) {
+            if(!zoomAnchor.valid()) zoomAnchor=week->focalDay(focal);
+            week->setWidthFactor(horizontalScale.width(),focal,zoomAnchor);
+        }
+        previewMode(horizontalScale.previewWeek,horizontalScale.progress);
+        if(bool(mode->currentIndex())!=horizontalScale.weekly) {
+            mode->setCurrentIndex(horizontalScale.weekly?1:0);
+            if(horizontalScale.weekly) {
+                if(!zoomAnchor.valid()) {
+                    week->setWidthFactor(horizontalScale.width(),focal);
+                    zoomAnchor=week->focalDay(focal);
+                } else week->setWidthFactor(horizontalScale.width(),focal,zoomAnchor);
+            }
+        }
+    }
     bool eventFilter(QObject *target,QEvent *event) override {
+        const bool schedule=target==grid->viewport() || target==week->viewport() ||
+            target==week->horizontalHeader()->viewport() || target==views;
+        if(schedule && event->type()==QEvent::Resize && target==views) {clearPreview(); clearModePreview(); QTimer::singleShot(0,this,[this]{flushDeferred();});}
+        if(schedule && ((event->type()==QEvent::TouchCancel) ||
+            (event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape))) {
+            if(zooming) {cancelZoom(); return true;}
+            if(pageGesture || pageOffset) {clearPreview(); flushDeferred(); return true;}
+        }
+        if(schedule && event->type()==QEvent::NativeGesture) {
+            auto *gesture=static_cast<QNativeGestureEvent*>(event);
+            const int focal=week->viewport()->mapFromGlobal(gesture->globalPosition().toPoint()).x();
+            if(gesture->gestureType()==Qt::BeginNativeGesture) {
+                beginZoom(focal);
+            } else if(gesture->gestureType()==Qt::ZoomNativeGesture) {
+                if(!zooming) beginZoom(focal);
+                horizontalZoom(1.+gesture->value(),focal);
+                return true;
+            } else if(gesture->gestureType()==Qt::EndNativeGesture) endZoom();
+        }
+        if(schedule && event->type()==QEvent::Wheel) {
+            auto *wheel=static_cast<QWheelEvent*>(event);
+            auto pixels=wheel->pixelDelta();
+            auto angle=wheel->angleDelta();
+            const auto phase=wheel->phase();
+            if(phase==Qt::ScrollEnd && zooming) {endZoom();return true;}
+            if(wheel->modifiers()&Qt::ControlModifier) {
+                if(phase==Qt::ScrollEnd) {endZoom();return true;}
+                const int focal=week->viewport()->mapFromGlobal(wheel->globalPosition().toPoint()).x();
+                if(!zooming || phase==Qt::ScrollBegin) beginZoom(focal);
+                horizontalZoom(std::exp((pixels.isNull()?angle.y()/120.:pixels.y()/80.)*.35),focal);
+                if(phase==Qt::NoScrollPhase) zoomEnd.start(170); else zoomEnd.stop();
+                return true;
+            }
+            if(phase==Qt::ScrollBegin) {
+                wheelEnd.stop();
+                pageSnap.stop();
+            }
+            if(phase==Qt::ScrollEnd && (pageGesture || pageOffset || deferredRefresh || deferredMode)) {
+                pageGesture=false;
+                finishPage();
+                return true;
+            }
+            auto x=pixels.x();
+            if(!x && (wheel->modifiers()&Qt::ShiftModifier)) x=pixels.y();
+            if(x && (std::abs(x)>=std::abs(pixels.y()) || (wheel->modifiers()&Qt::ShiftModifier))) {
+                if(mode->currentIndex() && !pageOffset) {
+                    auto *bar=week->horizontalScrollBar();
+                    const int change=qRound(-x*direction());
+                    if((change>0&&bar->value()<bar->maximum()) ||
+                        (change<0&&bar->value()>bar->minimum())) {
+                        if(phase!=Qt::NoScrollPhase) pageGesture=true;
+                        bar->setValue(bar->value()+change);
+                        return true;
+                    }
+                }
+                pageSnap.stop();
+                if(phase!=Qt::NoScrollPhase) pageGesture=true;
+                displayOffset(pageOffset+x);
+                if(phase==Qt::NoScrollPhase) wheelEnd.start(100); else wheelEnd.stop();
+                return true;
+            }
+            if(pixels.isNull()) {
+                const int horizontal=angle.x()?angle.x():(wheel->modifiers()&Qt::ShiftModifier)?angle.y():0;
+                if(horizontal) {movePage(horizontal<0?int(direction()):-int(direction()));return true;}
+            }
+        }
+
         if(target==grid->viewport() && event->type()==QEvent::MouseButtonDblClick) {
             auto *mouse=static_cast<QMouseEvent*>(event);
             auto index=grid->indexAt(mouse->pos());
@@ -334,12 +700,23 @@ public:
         }
         return QMainWindow::eventFilter(target,event);
     }
+    bool event(QEvent *event) override {
+        if(event->type()==QEvent::WindowDeactivate) {
+            if(zooming) cancelZoom();
+            else if(pageGesture || pageOffset) {clearPreview(); flushDeferred();}
+        }
+        return QMainWindow::event(event);
+    }
     void movePage(int direction) {
         select(mode->currentIndex() ? day.addDays(7*direction) : day.addMonths(direction));
     }
 
-    void select(QDate d) {
+    void select(QDate d,bool retained=false) {
         if(!d.isValid() || d.year()<1 || d.year()>9999) return;
+        const bool rebuild=!retained || deferredRefresh;
+        clearPreview();
+        clearModePreview();
+        deferredRefresh=false;
         const QSignalBlocker block(grid), dateBlock(month);
         day=d;
         events=expandEvents(series,day.addDays(-42),day.addDays(90));
@@ -347,15 +724,16 @@ public:
         calendar->setSelectedDate(d);
         month->setText(locale().toString(d,"MMMM yyyy"));
         if(mode->currentIndex()) {
-            week->showWeek(day,events);
+            if(rebuild)week->showWeek(day,events);
             auto a=week->dateAt(0), b=week->dateAt(6);
             if(a.month()!=b.month()) month->setText(locale().toString(a,a.year()!=b.year() ? "MMM yyyy" : "MMM")+" – "+locale().toString(b,"MMM yyyy"));
         }
-        else showMonth(d);
+        else if(rebuild)showMonth(d);
         showAgenda();
     }
 
-    void showMonth(QDate d) {
+    void showMonth(QDate d) {fillMonth(grid,d,events);}
+    void fillMonth(QTableWidget *grid,QDate d,const QList<QJsonObject> &events) {
         const auto first=QDate(d.year(),d.month(),1);
         const int leading=(first.dayOfWeek()-locale().firstDayOfWeek()+7)%7;
         const auto start=first.addDays(-leading);
@@ -459,9 +837,12 @@ public:
                 syncAction->setText(error.isEmpty() ? "Sync now with MySync" : "MySync offline · Retry");
                 syncAction->setToolTip(error);
                 if (calendarSync::apply(prefs,result)) {
-                    applyingView=true;
-                    mode->setCurrentIndex(result.endsWith('1') ? 1 : 0);
-                    applyingView=false;
+                    if(interacting()) deferredMode=true;
+                    else {
+                        applyingView=true;
+                        mode->setCurrentIndex(result.endsWith('1') ? 1 : 0);
+                        applyingView=false;
+                    }
                 }
                 refresh(false,false);
                 if (pending) {
@@ -489,7 +870,7 @@ public:
             today=QDate::currentDate();
             series=store.events();
             reminders=expandEvents(series,today,today.addDays(8));
-            select(day);
+            if(interacting()) deferredRefresh=true; else select(day);
         }
         const auto now=QDateTime::currentMSecsSinceEpoch();
         for(const auto &e:reminders) {
@@ -558,6 +939,7 @@ int main(int argc,char **argv) {
             return e["repeat"]=="weekly" && e["until"]=="2031-01-15" && e["title"]=="Brunch" && e["reminder"].toInt()==30 && e["start"].toInteger()==1900000000000LL && e["notes"]=="日本語" ? 0 : 6;
         }
         if(args.contains("--test")) {
+            if(!testCalendarGeometry()) return 81;
             if(qEnvironmentVariableIsSet("MYCAL_TEST_DARK")) ui.setThemeMode(ThemeMode::Dark);
             QTemporaryDir tmp;
             if(!tmp.isValid()) return 1;
@@ -615,11 +997,142 @@ int main(int argc,char **argv) {
             if(!mode) return 7;
             mode->setCurrentIndex(1);
             app.processEvents();
-            auto *week=dynamic_cast<WeekGrid*>(test.findChild<QStackedWidget*>()->currentWidget());
+            auto *stack=dynamic_cast<CalendarViewport*>(test.findChild<QWidget*>("Calendar viewport"));
+            if(!stack)return 100;
+            auto *week=dynamic_cast<WeekGrid*>(stack->currentWidget());
             if(!week || week->dateAt(week->currentColumn())!=day) return 8;
-            test.movePage(1);
-            if(week->dateAt(week->currentColumn())!=day.addDays(7)) return 9;
+            // A real mounted viewport must move on the first input, before the
+            // selected date is committed, and settle onto the adjacent week.
+            auto wheel=[&](int x,Qt::ScrollPhase phase) {
+                QWheelEvent event(QPointF(80,100),week->viewport()->mapToGlobal(QPoint(80,100)),
+                    QPoint(x,0),QPoint(),Qt::NoButton,Qt::NoModifier,phase,false);
+                QCoreApplication::sendEvent(week->viewport(),&event);
+            };
+            auto settle=[] {
+                QEventLoop loop;
+                QTimer::singleShot(260,&loop,&QEventLoop::quit);
+                loop.exec();
+            };
+            const int width=week->width();
+            wheel(0,Qt::ScrollBegin);
+            wheel(-width/3,Qt::ScrollUpdate);
+            if(week->x()>=0 || week->dateAt(week->currentColumn())!=day) return 82;
+            const int heldOffset=week->x();
+            week->updateGeometry();
+            settle(); // a real touchpad pause longer than the mouse-wheel fallback
+            if(week->x()!=heldOffset || week->dateAt(week->currentColumn())!=day) return 90;
+            wheel(width/6,Qt::ScrollUpdate);
+            if(week->x()>=0 || week->x()<=-width/3) return 83;
+            wheel(-width/2,Qt::ScrollUpdate);
+            auto adjacent=[&]{
+                for(auto *candidate:stack->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))
+                    if(auto *view=dynamic_cast<WeekGrid*>(candidate);view && view!=week && view->isVisible())return view;
+                return static_cast<WeekGrid*>(nullptr);
+            };
+            auto *firstNext=adjacent();
+            if(!firstNext)return 101;
+            wheel(0,Qt::ScrollEnd);
+            settle();
+            week=dynamic_cast<WeekGrid*>(stack->currentWidget());
+            if(week!=firstNext || week->dateAt(week->currentColumn())!=day.addDays(7) || week->x()!=0) return 9;
             test.movePage(-1);
+            // A short interrupted swipe returns to the same date.
+            auto *beforeCancel=week;
+            wheel(width/10,Qt::ScrollUpdate);
+            wheel(0,Qt::ScrollEnd);
+            settle();
+            if(stack->currentWidget()!=beforeCancel || week->x()!=0 || week->dateAt(week->currentColumn())!=day) return 84;
+            // A sync update deferred during an exact reversal must be flushed
+            // when the gesture returns to zero rather than waiting for another action.
+            wheel(-width/4,Qt::ScrollUpdate);
+            source.save(sample(day,7,"Deferred during swipe",2));
+            test.refresh(true,false);
+            wheel(width/4,Qt::ScrollUpdate);
+            wheel(0,Qt::ScrollEnd);
+            settle();
+            auto delayed=week->visualRect(week->model()->index(14,week->currentColumn())).center();
+            if(week->eventAt(delayed)["title"]!="Deferred during swipe") return 87;
+            week->setWidthFactor(4.);
+            app.processEvents();
+            auto *horizontal=week->horizontalScrollBar();
+            if(horizontal->maximum()<=0) return 85;
+            horizontal->setValue(horizontal->maximum());
+            wheel(-width/3,Qt::ScrollUpdate);
+            WeekGrid *destination=adjacent();
+            if(!destination || destination->horizontalScrollBar()->value()!=0) return 88;
+            const int desiredY=destination->verticalScrollBar()->value(), desiredRow=destination->currentRow();
+            wheel(-width/3,Qt::ScrollUpdate);
+            wheel(0,Qt::ScrollEnd);
+            settle();
+            week=dynamic_cast<WeekGrid*>(stack->currentWidget());
+            if(week!=destination)return 102;
+            horizontal=week->horizontalScrollBar();
+            if(week->dateAt(week->currentColumn())!=day.addDays(7) ||
+                horizontal->value()!=0 || week->verticalScrollBar()->value()!=desiredY ||
+                week->currentRow()!=desiredRow || week->dayWidthFactor()!=4.) return 89;
+            test.movePage(-1);
+            week->setWidthFactor(1.);
+            app.processEvents();
+            if(horizontal->maximum()!=0) return 86;
+            // Native touchpad/ctrl-wheel equivalents use one logical anchor
+            // even when the centroid moves and the week is temporarily clamped.
+            auto pinch=[&](int focal,int dy,Qt::ScrollPhase phase){
+                auto *active=dynamic_cast<QAbstractItemView*>(stack->currentWidget());
+                auto *receiver=active->viewport();
+                const auto global=week->viewport()->mapToGlobal(QPoint(focal,100));
+                QWheelEvent event(QPointF(receiver->mapFromGlobal(global)),QPointF(global),QPoint(0,dy),QPoint(),
+                    Qt::NoButton,Qt::ControlModifier,phase,false);
+                QCoreApplication::sendEvent(receiver,&event);
+            };
+            auto sameDay=[](WeekGrid::FocalDay a,WeekGrid::FocalDay b) {
+                return a.valid() && b.valid() && a.col==b.col && std::abs(a.fraction-b.fraction)<.035;
+            };
+            week->setWidthFactor(4.);
+            app.processEvents();
+            horizontal->setValue(horizontal->maximum()/2);
+            const int originalX=horizontal->value(), originalY=week->verticalScrollBar()->value(),
+                originalRow=week->currentRow(), focus=week->viewport()->width()/2;
+            const auto anchor=week->focalDay(focus);
+            pinch(focus,0,Qt::ScrollBegin);
+            pinch(focus+25,-66,Qt::ScrollUpdate);
+            if(!sameDay(anchor,week->focalDay(focus+25))) return 91;
+            pinch(focus+40,-252,Qt::ScrollUpdate);
+            if(mode->currentIndex()!=1 || std::abs(week->dayWidthFactor()-1.)>.04) return 92;
+            pinch(focus+40,-100,Qt::ScrollUpdate);
+            if(mode->currentIndex()!=0) return 93;
+            pinch(focus-20,389,Qt::ScrollUpdate);
+            if(mode->currentIndex()!=1 || !sameDay(anchor,week->focalDay(focus-20))) return 94;
+            QKeyEvent cancel(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+            QCoreApplication::sendEvent(week->viewport(),&cancel);
+            if(mode->currentIndex()!=1 || week->dayWidthFactor()!=4. || horizontal->value()!=originalX ||
+                week->verticalScrollBar()->value()!=originalY || week->currentRow()!=originalRow ||
+                week->dateAt(week->currentColumn())!=day) return 95;
+            test.setLayoutDirection(Qt::RightToLeft);
+            app.processEvents();
+            if(!week->isRightToLeft()) return 96;
+            horizontal->setValue(horizontal->maximum()/2);
+            const int rtlFocus=week->viewport()->width()/2;
+            const auto rtlAnchor=week->focalDay(rtlFocus);
+            pinch(rtlFocus,0,Qt::ScrollBegin);
+            pinch(rtlFocus-25,-66,Qt::ScrollUpdate);
+            if(!sameDay(rtlAnchor,week->focalDay(rtlFocus-25))) return 97;
+            pinch(rtlFocus-25,0,Qt::ScrollEnd);
+            week->setWidthFactor(1.);
+            app.processEvents();
+            wheel(0,Qt::ScrollBegin);
+            wheel(width/3,Qt::ScrollUpdate);
+            if(week->x()<=0 || week->dateAt(week->currentColumn())!=day) return 98;
+            wheel(width/3,Qt::ScrollUpdate);
+            auto *rtlNext=adjacent();
+            if(!rtlNext)return 103;
+            wheel(0,Qt::ScrollEnd);
+            settle();
+            week=dynamic_cast<WeekGrid*>(stack->currentWidget());
+            if(week!=rtlNext || week->dateAt(week->currentColumn())!=day.addDays(7) || week->x()!=0) return 99;
+            test.movePage(-1);
+            test.setLayoutDirection(Qt::LeftToRight);
+            app.processEvents();
+
             auto slot=[&](int row){return week->visualRect(week->model()->index(row,week->currentColumn())).center();};
             if(!week->viewport()->rect().contains(slot(24)) || week->eventAt(slot(18))["title"]!="Team check-in") return 10;
             if(args.size()==3 && !test.grab().save(QFileInfo(args.last()).absolutePath()+"/MyCal-Week.png")) return 11;

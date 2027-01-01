@@ -10,6 +10,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
+import java.time.temporal.WeekFields
+import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[36],qualifiers="en-rUS-w390dp-h844dp-xhdpi")
@@ -30,37 +32,138 @@ class CalendarZoomTest {
         try { assertTrue(dispatchTouchEvent(event)) } finally { event.recycle() }
     }
 
-    @Test fun outwardThenInwardKeepsDateAndSwitchesOncePerGesture() {
+    @Test fun sameGestureZoomsFromDayToWeekToMonthAndReverses() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val a=controller.get()
             val date=LocalDate.of(2028,2,29)
             a.date=date
-            a.weekly=false
+            a.weekly=true
+            a.weekWidth=4f
             a.render()
-            assertNull(a.window.decorView.findViewWithTag<View>("Week"))
-            fun host() = a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
-            host().apply {
-                touch(ACTION_DOWN,220)
-                touch(ACTION_POINTER_DOWN,220,380)
-                touch(ACTION_MOVE,210,390)
-                assertFalse(a.weekly)
-                touch(ACTION_MOVE,100,500)
-                assertTrue(a.weekly)
-                touch(ACTION_MOVE,240,360)
-                touch(ACTION_POINTER_UP,240,360)
-                touch(ACTION_UP,240)
+            val root=a.window.decorView
+            val host=a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
+            fun layout() {
+                root.measure(View.MeasureSpec.makeMeasureSpec(780,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1688,View.MeasureSpec.EXACTLY))
+                root.layout(0,0,780,1688)
             }
+            layout()
+            val grid=root.findViewWithTag<View>("Week grid")
+            val viewport=root.findViewWithTag<View>("Week horizontal scroll")
+            assertTrue(grid.width>viewport.width)
+            host.touch(ACTION_DOWN,100)
+            host.touch(ACTION_POINTER_DOWN,100,580)
+            host.touch(ACTION_MOVE,280,400) // 4x wider -> exactly seven visible
+            layout()
+            assertTrue(a.weekly)
+            assertSame(grid,root.findViewWithTag<View>("Week grid"))
+            assertEquals(viewport.width,grid.width)
+            host.touch(ACTION_MOVE,290,390)
+            assertTrue(a.weekly)
+            val pager=root.findViewWithTag<android.view.ViewGroup>("Calendar pager")
+            val active=pager.getChildAt(0)
+            assertTrue(active.translationY>0f) // the next actual page arrives under the fingers
+            host.touch(ACTION_MOVE,305,375)
+            layout()
+            assertFalse(a.weekly)
+            assertSame(host,a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0))
+            host.touch(ACTION_MOVE,270,410)
+            layout()
+            assertTrue(a.weekly)
+            host.touch(ACTION_POINTER_UP,270,410)
+            host.touch(ACTION_UP,270)
+            assertEquals(date,a.date)
+            assertTrue(a.weekly)
+        }
+    }
+
+    @Test fun movingOffCenterPinchKeepsLogicalDayAcrossModesAndCancelRestoresBothAxes() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val a=controller.get()
+            val date=LocalDate.of(2028,9,13)
+            a.date=date
+            a.weekly=true
+            a.weekWidth=4f
+            a.weekOffset=300
+            a.render()
+            val decor=a.window.decorView
+            val host=a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
+            fun layout() {
+                decor.measure(View.MeasureSpec.makeMeasureSpec(780,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(1688,View.MeasureSpec.EXACTLY))
+                decor.layout(0,0,780,1688)
+            }
+            layout()
+            fun timeline()=decor.findViewWithTag<android.widget.HorizontalScrollView>("Week horizontal scroll")
+            fun vertical()=decor.findViewWithTag<android.widget.ScrollView>("Week scroll")
+            fun left(v:View)=IntArray(2).apply {v.getLocationInWindow(this)}[0]
+            val selected=date.dayOfWeek.value.let {
+                Math.floorMod(it-WeekFields.of(a.resources.configuration.locales[0]).firstDayOfWeek.value,7)
+            }
+            val logical=selected+1.25f // intentionally not the selected/current date
+            val gutter=(timeline().getChildAt(0) as android.view.ViewGroup).getChildAt(0).width
+            val viewport=timeline().width
+            val local=viewport*.48f
+            val initialFocus=(left(timeline())-left(host)+local).roundToInt()
+            timeline().scrollTo((WeekAxis.toX(logical,selected,viewport,gutter,4f)-local).roundToInt(),0)
+            val initialX=timeline().scrollX
+            val initialY=vertical().scrollY
+            fun span(action:Int,focus:Int,width:Int) {
+                host.touch(action,focus-width/2,focus+width/2)
+            }
+            fun logicalAt(focus:Int):Float {
+                val view=timeline()
+                val x=focus+left(host)-left(view)
+                return WeekAxis.toDay(view.scrollX+x.toFloat(),selected,view.width,gutter,a.weekWidth)
+            }
+            host.touch(ACTION_DOWN,initialFocus-200)
+            span(ACTION_POINTER_DOWN,initialFocus,400)
+            span(ACTION_MOVE,initialFocus+25,300)
+            layout()
+            assertEquals(logical,requireNotNull(a.horizontalGestureAnchor),.02f)
+            assertEquals(logical,logicalAt(initialFocus+25),.02f)
+            span(ACTION_MOVE,initialFocus+40,100)
+            layout()
+            assertEquals(1f,a.weekWidth,.001f)
+            assertTrue(a.weekly)
+            assertEquals(logical,requireNotNull(a.horizontalGestureAnchor),.02f)
+            span(ACTION_MOVE,initialFocus+40,65)
+            layout()
+            assertFalse(a.weekly)
+            assertSame(host,a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0))
+            span(ACTION_MOVE,initialFocus-20,350)
+            layout()
+            assertTrue(a.weekly)
+            assertEquals(logical,requireNotNull(a.horizontalGestureAnchor),.02f)
+            assertEquals(logical,logicalAt(initialFocus-20),.02f)
+            host.touch(ACTION_CANCEL,initialFocus)
+            layout()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertTrue(a.weekly)
             assertEquals(date,a.date)
-            assertNull(a.window.decorView.findViewWithTag<View>("Month"))
-            host().apply {
-                touch(ACTION_DOWN,100)
-                touch(ACTION_POINTER_DOWN,100,500)
-                touch(ACTION_MOVE,220,380)
-                touch(ACTION_POINTER_UP,220,380)
-                touch(ACTION_UP,220)
-            }
+            assertEquals(4f,a.weekWidth,.001f)
+            assertEquals(initialX,timeline().scrollX)
+            assertEquals(initialY,vertical().scrollY)
+            assertNull(a.horizontalGestureAnchor)
+            assertSame(host,a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0))
+        }
+    }
+
+    @Test fun cancellingHorizontalPinchRestoresDateZoomAndMode() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val a=controller.get()
+            a.weekly=true
+            a.weekWidth=2f
+            val date=a.date
+            a.render()
+            val host=a.requireViewById<android.widget.FrameLayout>(android.R.id.content).getChildAt(0)!!
+            host.touch(ACTION_DOWN,100)
+            host.touch(ACTION_POINTER_DOWN,100,500)
+            host.touch(ACTION_MOVE,240,360)
             assertFalse(a.weekly)
+            host.touch(ACTION_CANCEL,240)
+            assertTrue(a.weekly)
+            assertEquals(2f,a.weekWidth,.001f)
             assertEquals(date,a.date)
         }
     }
@@ -143,7 +246,7 @@ class CalendarZoomTest {
             host.touch(ACTION_MOVE,80,520,y1=700)
             assertFalse(a.weekly)
             assertEquals(before,a.monthScale,.001f)
-            host.touch(ACTION_MOVE,40,560,y1=700)
+            host.touch(ACTION_MOVE,20,620,y1=700)
             assertTrue(a.weekly)
         }
     }
