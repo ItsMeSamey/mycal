@@ -79,7 +79,7 @@ public:
         mysync_buffer *raw=nullptr;
         check(describe(client.get(),nullptr,slice(resource),&raw));
         std::unique_ptr<mysync_buffer,decltype(buffer_free)> owner(raw,buffer_free);
-        if (!raw || buffer_len(raw)>512 || !buffer_data(raw)) return {};
+        if (!raw || buffer_len(raw)>size_t(OwnerResource::maxFrame) || !buffer_data(raw)) return {};
         return OwnerResource::decode(QByteArray(reinterpret_cast<const char*>(buffer_data(raw)),
                                                 qsizetype(buffer_len(raw))));
     }

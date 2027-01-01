@@ -23,12 +23,12 @@ class SyncTest {
     private inner class Api : CalendarApi {
         override var account = "c".repeat(64)
         override var local = phone
-        val verified = OwnerResource("dev.mycal","mycal-v1",1,1L)
+        val verified = OwnerResource("dev.mycal","mycal-v1",1,1L,"test:mycal",ByteArray(32){1})
         var description: OwnerResource? = verified
         var observations = 0
         var reads = 0
         override fun describeOwnerResource() = description
-        override fun observe() { check(registrations>0); observations++ }
+        override fun observe(): Boolean { check(registrations>0); observations++; return true }
         var admitted = true
         var registrations = 0
         var writes = 0
@@ -45,21 +45,55 @@ class SyncTest {
         }
     }
 
-    @Test fun launchSchedulesFreshInstallAndSurvivesUnavailableProvider() {
+    @Test fun launchIgnoresUnverifiedWakeAndSurvivesUnavailableProvider() {
         store.save(event)
         Robolectric.buildActivity(MainActivity::class.java).setup().use {
             val activity=it.get()
-            val job=activity.getSystemService(JobScheduler::class.java)!!.getPendingJob(100)!!
-            assertTrue(job.isPersisted)
-            assertFalse(job.isPeriodic)
-            assertEquals(21600000L,job.minLatencyMillis)
             SyncWake().onReceive(app,android.content.Intent("com.smallthingz.centeral.RESOURCE_CHANGED"))
             assertNull(activity.getSystemService(JobScheduler::class.java)!!.getPendingJob(101))
-            assertEquals(SyncJob::class.java.name,job.service.className)
             activity.changeView(true)
             assertTrue(activity.getPreferences(0).getString("weekRevision",null)!!.endsWith("_1"))
             assertEquals(event.title,store.events().single().title)
         }
+    }
+
+    @Test fun burstsCoalesceAndKeepFinalDirtyWake() {
+        val queued=mutableListOf<Int>()
+        val passes=mutableListOf<(Boolean)->Unit>()
+        var finishes=0
+        val runs=SyncRuns({ passes.add(it) },{ queued.add(it); true },{})
+        repeat(100) { runs.wake() }
+        assertEquals(listOf(WAKE),queued)
+        runs.start(WAKE) { finishes++ }
+        repeat(100) { runs.wake(); runs.request() }
+        assertEquals(1,passes.size)
+        passes.single()(true)
+        assertEquals(2,passes.size)
+        runs.wake()
+        passes.last()(true)
+        assertEquals(3,passes.size)
+        assertEquals(0,finishes)
+        passes.last()(true)
+        assertEquals(1,finishes)
+        assertEquals(listOf(WAKE),queued)
+        runs.wake()
+        assertEquals(listOf(WAKE,WAKE),queued)
+    }
+
+    @Test fun stoppedJobsDoNotFinishStaleAndRecoveryCannotRepeat() {
+        val queued=mutableListOf<Int>()
+        val passes=mutableListOf<(Boolean)->Unit>()
+        val runs=SyncRuns({ passes.add(it) },{ queued.add(it); true },{})
+        runs.start(WAKE) { fail("stale completion") }
+        runs.stop(WAKE)
+        runs.start(WAKE) {}
+        assertEquals(1,passes.size)
+        passes.single()(true)
+        passes.last()(false)
+        assertEquals(listOf(RECOVERY),queued)
+        runs.start(RECOVERY) {}
+        passes.last()(false)
+        assertEquals(listOf(RECOVERY),queued)
     }
 
     @Test fun genericSuccessCannotForkCalendarBeforeVerifiedFamilyAppears() {
@@ -69,8 +103,11 @@ class SyncTest {
         val pending=store.files()
         val expected=api.verified
         for (bad in listOf(null,expected.copy(family="android-only"),
-            expected.copy(scope=0),expected.copy(resource="other"),
-            expected.copy(capabilities=2L))) {
+            expected.copy(scope=0),expected.copy(resourceId="other"),
+            expected.copy(capabilities=2L),expected.copy(capabilities=33L),
+            expected.copy(bindingSha256=null),expected.copy(bindingSha256=ByteArray(31)),
+            expected.copy(bindingSha256=ByteArray(33)),expected.copy(namespace="bad/name"),
+            expected.copy(namespace=""),expected.copy(namespace="x".repeat(129)))) {
             api.description=bad
             assertTrue(api.admitted) // Ordinary registration and writing would succeed.
             assertThrows(IllegalStateException::class.java) { sync.reconcile(api) }

@@ -11,8 +11,8 @@ inline QByteArray descriptionValue(bool registered=false) {
     out.writeRawData("dev.mycal",9);
     out << quint16(4);
     out.writeRawData("test",4);
-    out << quint8(registered);
-    if (registered) out.writeRawData(QByteArray(32,'s').constData(),32);
+    out << quint8(1);
+    out.writeRawData(QByteArray(32,'s').constData(),32);
     out << quint8(8);
     out.writeRawData("mycal-v1",8);
     out << quint8(registered);
@@ -67,7 +67,33 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
     for (bool registered : {false,true}) {
         const auto value=descriptionValue(registered);
         if (!OwnerResource::decode(value) || OwnerResource::decode(value+"x")) return false;
+        auto supported=value;
+        supported[8]=31;
+        if (!OwnerResource::decode(supported)) return false;
+        for (int index : {5,8}) {
+            auto unknown=value;
+            unknown[index]=char(unknown[index] | 32);
+            if (OwnerResource::decode(unknown)) return false;
+        }
+        for (const auto &name : {QByteArray(), QByteArray("bad/namespace"),QByteArray("a b"),
+                                  QByteArray(1,char(0xff)),QByteArray(129,'x')}) {
+            auto malformed=value.left(20)+char(0)+char(name.size())+name+value.mid(26);
+            if (OwnerResource::decode(malformed)) return false;
+        }
+        if (!OwnerResource::decode(value.left(20)+char(0)+char(128)+QByteArray(124,'Z')+"._:-"+value.mid(26)))
+            return false;
+        for (int size : {0,31,33}) {
+            auto badBinding=value.left(26)+char(size==0 ? 0 : 1)+QByteArray(size,'s')+value.mid(59);
+            if (OwnerResource::decode(badBinding)) return false;
+        }
+        auto badTag=value;
+        badTag[26]=2;
+        if (OwnerResource::decode(badTag)) return false;
         if (registered) {
+            auto prefix=value.left(value.size()-5);
+            if (OwnerResource::decode(prefix+QByteArray(2,0)) ||
+                !OwnerResource::decode(prefix+QByteArray::fromHex("0100")+QByteArray(256,'r')) ||
+                OwnerResource::decode(prefix+QByteArray::fromHex("0001c3"))) return false;
             auto invalid=value;
             invalid.back()=char(0xff);
             if (OwnerResource::decode(invalid)) return false;
@@ -76,19 +102,22 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
         }
         for (int n=0; n<value.size(); ++n)
             if (OwnerResource::decode(value.left(n))) return false;
-        for (int index : {0,4,8,11,20,26,registered?59:27,registered?60:28}) {
+        for (int index : {0,4,8,11,20,26,59,60}) {
             auto corrupt=value;
             corrupt[index]=char(corrupt[index]^1);
             if (OwnerResource::decode(corrupt)) return false;
         }
     }
     const auto expected = a.description;
+    const auto digest=QByteArray(32,'s');
     const auto pendingNames = source.winners();
     for (const auto &evidence : QList<std::optional<OwnerResource>>{
-             std::nullopt, OwnerResource{"linux-only","mycal-v1",1,1},
-             OwnerResource{"dev.mycal","mycal-v1",1,0},
-             OwnerResource{"dev.mycal","other",1,1},
-             OwnerResource{"dev.mycal","mycal-v1",0,1}}) {
+             std::nullopt, OwnerResource{"linux-only","mycal-v1",1,1,digest},
+             OwnerResource{"dev.mycal","mycal-v1",1,0,digest},
+             OwnerResource{"dev.mycal","other",1,1,digest},
+             OwnerResource{"dev.mycal","mycal-v1",0,1,digest},
+             OwnerResource{"dev.mycal","mycal-v1",1,33,digest},
+             OwnerResource{"dev.mycal","mycal-v1",1,1,{}}}) {
         a.description=evidence;
         try { exchange(a,android); return false; } catch (const std::runtime_error &) {}
         if (a.registrations || a.puts || a.reads || !values.isEmpty() ||

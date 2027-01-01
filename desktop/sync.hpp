@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <atomic>
 #include <QDataStream>
+#include <QStringDecoder>
 #include <optional>
 
 namespace calendarSync {
@@ -37,14 +38,18 @@ inline void choose(QSettings &prefs, bool week) {
 
 // DescribeOwnerResourceV1 returns an ODR1 Value, never a user-writable KV.
 struct OwnerResource {
+    static constexpr qsizetype maxFrame = 768;
     QByteArray family, resource;
     quint8 scope;
     quint32 capabilities;
+    QByteArray bindingSha256;
     bool matches() const {
-        return scope==1 && (capabilities & 1u) && family=="dev.mycal" && resource=="mycal-v1";
+        return scope==1 && (capabilities & 1u) && !(capabilities & ~31u)
+            && bindingSha256.size()==32 && family=="dev.mycal" && resource=="mycal-v1";
     }
 
     static std::optional<OwnerResource> decode(const QByteArray &value) {
+        if (value.size()>maxFrame) return {};
         QDataStream stream(value); // ORE big-endian integers
         auto read = [&](int n) {
             QByteArray bytes(n,char(0));
@@ -60,10 +65,13 @@ struct OwnerResource {
         result.family=read(length);
         stream >> length;
         if (length==0 || length>128) return {};
-        read(length); // Canonical namespace is opaque, never an identity override.
+        for (char c : read(length)) {
+            if (!(('a'<=c && c<='z') || ('A'<=c && c<='Z') || ('0'<=c && c<='9')
+                  || c=='.' || c=='_' || c==':' || c=='-')) return {};
+        }
         stream >> binding;
-        if (binding>1) return {};
-        if (binding) read(32);
+        if (binding!=1) return {};
+        result.bindingSha256=read(32);
         stream >> size;
         if (size!=8) return {};
         result.resource=read(size);
@@ -72,9 +80,10 @@ struct OwnerResource {
         if (registered) {
             read(32);
             stream >> length;
-            if (length>256) return {};
-            auto revision=read(length);
-            if (QString::fromUtf8(revision).toUtf8()!=revision) return {};
+            if (!length || length>256) return {};
+            QStringDecoder utf8(QStringDecoder::Utf8,QStringConverter::Flag::Stateless);
+            const QString revision=utf8.decode(read(length));
+            if (utf8.hasError()) return {};
         }
         if (stream.status()!=QDataStream::Ok || !stream.atEnd() || !result.matches()) return {};
         return result;

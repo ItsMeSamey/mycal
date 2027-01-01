@@ -150,7 +150,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible=true
-        calendarSync.schedule()
         contentResolver.registerContentObserver(UPCOMING,false,localChanges)
         getPreferences(MODE_PRIVATE).registerOnSharedPreferenceChangeListener(viewChanges)
         if (draft==null) weekly=getPreferences(MODE_PRIVATE).getBoolean("weekly",weekly)

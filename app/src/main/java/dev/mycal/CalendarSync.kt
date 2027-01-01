@@ -2,6 +2,8 @@ package dev.mycal
 
 import android.app.job.*
 import android.content.*
+import android.os.Handler
+import android.os.Looper
 import com.smallthingz.mysync.client.Call
 import com.smallthingz.mysync.client.MySyncClient
 import com.smallthingz.mysync.client.ProviderTrust
@@ -19,16 +21,19 @@ private fun <T> Call<T>.checked(): T = (completion.toCompletableFuture().get() a
 // Internal normalized evidence for this inspected provider generation only.
 // This cannot be inferred from register success or from a stored KV value.
 internal data class OwnerResource(
-    val family: String, val resource: String, val scope: Int, val capabilities: Long
+    val family: String, val resourceId: String, val scope: Int, val capabilities: Long,
+    val namespace: String, val bindingSha256: ByteArray?
 ) {
-    fun matches() = scope==1 && (capabilities and 1L)!=0L && family=="dev.mycal" && resource==RESOURCE
+    fun matches() = scope==1 && capabilities in 1L..31L && (capabilities and 1L)!=0L &&
+        family=="dev.mycal" && resourceId==RESOURCE && bindingSha256?.size==32 &&
+        namespace.matches(Regex("[A-Za-z0-9._:-]{1,128}"))
 }
 
 internal interface CalendarApi {
     val account: String
     val local: String
     fun describeOwnerResource(): OwnerResource?
-    fun observe()
+    fun observe(): Boolean
     fun register()
     fun roster(): List<String>
     fun get(key: String): String?
@@ -40,13 +45,15 @@ private class Provider(context: Context) : CalendarApi {
     private val client = MySyncClient(context, identity, trust)
     override val account = identity.account
     override val local = identity.local
-    // 463603db has no verified cross-platform capability. Do not try ordinary KV.
+    // Await MySyncClient.describeResource(RESOURCE) on this exact client.
+    // The pinned SDK cannot prove the family. Never substitute a generic registration.
     override fun describeOwnerResource(): OwnerResource? = null
-    override fun observe() {
+    override fun observe(): Boolean {
         // Best effort only. A stale generation aborts the pass.
-        when (client.observe(RESOURCE,SyncWake::class.java.name,true).completion.toCompletableFuture().get()) {
+        return when (val result = client.observe(RESOURCE,SyncWake::class.java.name,true).completion.toCompletableFuture().get()) {
             Result.OwnerChanged, Result.AccountChanged -> error("MySync owner changed")
-            else -> Unit
+            is Result.Ok -> result.value
+            else -> false
         }
     }
     override fun register() = client.register(RESOURCE, "MyCal").checked()
@@ -81,34 +88,21 @@ internal class CalendarSync(private val context: Context) {
         return seed
     }
 
-    fun schedule() {
-        val jobs = context.getSystemService(JobScheduler::class.java) ?: return
-        val service = ComponentName(context, SyncJob::class.java)
-        val current = jobs.getPendingJob(100)
-        val recovery = 6 * 60 * 60 * 1000L
-        if (current?.service != service || current.isPeriodic)
-            jobs.schedule(JobInfo.Builder(100, service).setMinimumLatency(recovery).setOverrideDeadline(recovery+900000L).setPersisted(true).build())
-    }
+    private fun pass(): Boolean =
+        MySyncClient.available(context,trust) && reconcile(Provider(context))
 
-    fun sync(done: () -> Unit = {}) {
-        worker.execute {
-            runCatching {
-                if (MySyncClient.available(context, trust)) reconcile(Provider(context))
-            }
-            done()
-        }
-    }
+    fun sync() = runs(context).request()
 
     // Only advance our own head once every referenced immutable value exists.
     // After an uncertain write, the next pass first reads the provider's state.
-    internal fun reconcile(api: CalendarApi) {
+    internal fun reconcile(api: CalendarApi): Boolean {
         val binding = api.account + "/" + api.local
         val pinned = owner.getString("binding", null)
         check(pinned == null || pinned == binding)
         check(api.describeOwnerResource()?.matches() == true) { "MySync family unavailable" }
         if (pinned == null) check(owner.edit().putString("binding", binding).commit())
         api.register()
-        api.observe()
+        val observing = api.observe()
         val store = EventStore(context)
         val local = store.files()
         val referenced = mutableSetOf<String>()
@@ -155,28 +149,111 @@ internal class CalendarSync(private val context: Context) {
         }
         if (ours != heads || ourWeek != week)
             api.put("head/${api.local}", JSONObject().put("events", JSONArray(heads)).put("week", week).toString())
+        return observing
     }
 
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
         private val viewLock = Any()
+        private var coordinator: SyncRuns? = null
+
+        // All lifecycle, receiver and JobService callbacks enter on the main looper.
+        fun runs(context: Context): SyncRuns {
+            coordinator?.let { return it }
+            val app=context.applicationContext
+            val main=Handler(Looper.getMainLooper())
+            val jobs=checkNotNull(app.getSystemService(JobScheduler::class.java))
+            val service=ComponentName(app,SyncJob::class.java)
+            if (jobs.getPendingJob(RECOVERY)?.isPeriodic==true) jobs.cancel(RECOVERY)
+            return SyncRuns(
+                launch={ complete ->
+                    worker.execute {
+                        val healthy=runCatching { CalendarSync(app).pass() }.getOrDefault(false)
+                        main.post { complete(healthy) }
+                    }
+                },
+                enqueue={ id ->
+                    // A finishing wake can still be visible to JobScheduler. Only reuse recovery jobs.
+                    if (id==RECOVERY && jobs.getPendingJob(id)!=null) true else {
+                        val job=JobInfo.Builder(id,service)
+                        if (id==WAKE) job.setOverrideDeadline(5000)
+                        else job.setMinimumLatency(900000).setOverrideDeadline(1800000).setPersisted(true)
+                        jobs.schedule(job.build())==JobScheduler.RESULT_SUCCESS
+                    }
+                },
+                cancelRecovery={ jobs.cancel(RECOVERY) }
+            ).also { coordinator=it }
+        }
+    }
+}
+
+internal const val RECOVERY=100
+internal const val WAKE=101
+
+// Main-thread state. Keep an active JobService alive through the last dirty pass.
+// A failed recovery never schedules another recovery by itself.
+internal class SyncRuns(
+    private val launch: ((Boolean)->Unit)->Unit,
+    private val enqueue: (Int)->Boolean,
+    private val cancelRecovery: ()->Unit
+) {
+    private val jobs=mutableMapOf<Int,()->Unit>()
+    private var running=false
+    private var dirty=false
+    private var wakeQueued=false
+
+    fun wake() {
+        if (WAKE in jobs) dirty=true
+        else if (!wakeQueued) {
+            wakeQueued=enqueue(WAKE)
+            if (!wakeQueued) request()
+        }
+    }
+
+    fun start(id: Int, finish: ()->Unit) {
+        if (id==WAKE) wakeQueued=false
+        jobs[id]=finish
+        request()
+    }
+
+    fun stop(id: Int) { jobs.remove(id) }
+
+    fun request() {
+        if (running) { dirty=true; return }
+        running=true
+        launch(::complete)
+    }
+
+    private fun complete(healthy: Boolean) {
+        if (dirty) {
+            dirty=false
+            launch(::complete)
+            return
+        }
+        running=false
+        val recovering=RECOVERY in jobs
+        val finished=jobs.values.toList()
+        jobs.clear()
+        if (!recovering) {
+            if (healthy) cancelRecovery() else enqueue(RECOVERY)
+        }
+        finished.forEach { it() }
     }
 }
 
 class SyncWake : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!trust.verifyWake(context, this, intent)) return
-        // A wake conveys no data. Coalesce bursts and inspect a fresh client.
-        val jobs = context.getSystemService(JobScheduler::class.java) ?: return
-        jobs.schedule(JobInfo.Builder(101,ComponentName(context,SyncJob::class.java))
-            .setOverrideDeadline(5000).build())
+        if (trust.verifyWake(context, this, intent)) CalendarSync.runs(context).wake()
     }
 }
 
 class SyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        CalendarSync(this).sync { jobFinished(params,false) }
+        CalendarSync.runs(this).start(params.jobId) { jobFinished(params,false) }
         return true
     }
-    override fun onStopJob(params: JobParameters) = false
+    override fun onStopJob(params: JobParameters): Boolean {
+        CalendarSync.runs(this).stop(params.jobId)
+        return params.jobId==WAKE
+    }
 }

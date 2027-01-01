@@ -446,7 +446,7 @@ public:
         syncing=true;
         syncAction->setText("Syncing with MySync…");
         const auto revision=calendarSync::preference(prefs);
-        workers.start([this,revision,restart] {
+        workers.start([this,revision] {
             QString result,error;
             try {
                 calendarSync::Provider api;
@@ -454,7 +454,7 @@ public:
             } catch (const std::exception &e) {
                 error=QString::fromUtf8(e.what());
             }
-            QMetaObject::invokeMethod(this,[this,result,error,restart] {
+            QMetaObject::invokeMethod(this,[this,result,error] {
                 syncing=false;
                 syncAction->setText(error.isEmpty() ? "Sync now with MySync" : "MySync offline · Retry");
                 syncAction->setToolTip(error);
@@ -469,7 +469,6 @@ public:
                     requestSync();
                 } else if (error.isEmpty()) {
                     attempts=0;
-                    if (restart) recovery.start(6*60*60*1000); // Missed-change safety pass.
                 } else {
                     static constexpr int delays[]={30000,120000,900000};
                     if (attempts<3) recovery.start(delays[attempts++]);
