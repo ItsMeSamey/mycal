@@ -141,7 +141,8 @@ class Window final : public QMainWindow {
     const bool useProvider;
     const QString directory;
     QAction *agendaAction=nullptr;
-    QTimer poll;
+    QTimer localClock, recovery;
+    int attempts=0;
     QDate alertDay;
     QList<QJsonObject> series, events, reminders;
 public:
@@ -299,8 +300,15 @@ public:
         });
         tray.setIcon(windowIcon());
         if(QSystemTrayIcon::isSystemTrayAvailable()) tray.show();
-        connect(&poll,&QTimer::timeout,this,[this]{refresh(); if(week->isVisible()) week->viewport()->update();});
-        poll.start(10000);
+        connect(&localClock,&QTimer::timeout,this,[this]{refresh(false,false); if(week->isVisible()) week->viewport()->update();});
+        localClock.start(10000); // Local reminders and current-time indicator only.
+        recovery.setSingleShot(true);
+        connect(&recovery,&QTimer::timeout,this,[this]{requestSync(false);});
+        connect(qApp,&QGuiApplication::applicationStateChanged,this,[this,away=false](Qt::ApplicationState state) mutable {
+            if (state!=Qt::ApplicationActive) { away=true; return; }
+            if (away && !syncing) requestSync();
+            away=false;
+        });
         grid->setFocus();
         refresh(true);
         if(prefs.value("week",false).toBool()) mode->setCurrentIndex(1); else switchView(0);
@@ -427,8 +435,10 @@ public:
             return;
         }
     }
-    void requestSync() {
+    void requestSync(bool restart=true) {
         if (!useProvider) return;
+        if (restart) attempts=0;
+        recovery.stop();
         if (syncing) {
             pending=true;
             return;
@@ -436,7 +446,7 @@ public:
         syncing=true;
         syncAction->setText("Syncing with MySync…");
         const auto revision=calendarSync::preference(prefs);
-        workers.start([this,revision] {
+        workers.start([this,revision,restart] {
             QString result,error;
             try {
                 calendarSync::Provider api;
@@ -444,7 +454,7 @@ public:
             } catch (const std::exception &e) {
                 error=QString::fromUtf8(e.what());
             }
-            QMetaObject::invokeMethod(this,[this,result,error] {
+            QMetaObject::invokeMethod(this,[this,result,error,restart] {
                 syncing=false;
                 syncAction->setText(error.isEmpty() ? "Sync now with MySync" : "MySync offline · Retry");
                 syncAction->setToolTip(error);
@@ -457,6 +467,12 @@ public:
                 if (pending) {
                     pending=false;
                     requestSync();
+                } else if (error.isEmpty()) {
+                    attempts=0;
+                    if (restart) recovery.start(6*60*60*1000); // Missed-change safety pass.
+                } else {
+                    static constexpr int delays[]={30000,120000,900000};
+                    if (attempts<3) recovery.start(delays[attempts++]);
                 }
             },Qt::QueuedConnection);
         });

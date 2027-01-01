@@ -17,8 +17,8 @@ Launch MyCal from the build directory. Windows multi-configuration generators us
 - Drag over empty time slots to set a duration. Escape cancels. Ctrl+L toggles the agenda. Click the month heading to jump to a date.
 - Repeat an event daily, weekly, monthly or yearly. Until includes the chosen date. Editing or deleting affects the whole series.
 - Keep MyCal running for reminders. It uses tray notifications or a native message window.
-- On Linux, MyCal uses the installed MySync provider through ABI 1 of `libmysync.so.1`. It checks at launch, every ten seconds while running and after edits. Options → Sync now with MySync triggers another check. MyCal remains usable offline.
-- Both devices must be linked to the same MySync account, with a provider that gives the verified desktop and Android apps access to the same private `mycal-v1` resource. The first provider identity is saved locally. If the account or device changes, sync stops to protect existing events.
+- On Linux, MyCal uses the installed MySync provider through ABI 1 of `libmysync.so.1`. It checks at launch, activation and after edits. A failed check allows up to three delayed reconnects. A successful foreground check schedules one recovery pass after six hours. The ten-second timer updates local reminders and the display only. Options → Sync now with MySync triggers another check. MyCal remains usable offline.
+- Both devices must be linked to the same MySync account, with a provider that gives the verified desktop and Android apps access to the same private `mycal-v1` resource. Only a live verified family response permits the first provider identity to be saved locally. See the [current compatibility limits](../README.md#mysync). If the account or device changes, sync stops to protect existing events.
 - MyCal merges event revisions, including series and deletions, and the Month or Week selection. Agenda visibility and notification history stay local. Existing local entries are retained. Previously linked folders are left untouched and are no longer read or written.
 - The data directory and settings.ini use the same location as MyCal 1.0. All times display in local time.
 

@@ -16,9 +16,19 @@ private val trust = ProviderTrust("com.smallthingz.centeral",
     "3866bc43d3dd58bc0cfa9c716a93aaa6f34abdfaa7315a3b924079397d1decfe")
 private fun <T> Call<T>.checked(): T = (completion.toCompletableFuture().get() as Result.Ok<T>).value
 
+// Internal normalized evidence for this inspected provider generation only.
+// This cannot be inferred from register success or from a stored KV value.
+internal data class OwnerResource(
+    val family: String, val resource: String, val scope: Int, val capabilities: Long
+) {
+    fun matches() = scope==1 && (capabilities and 1L)!=0L && family=="dev.mycal" && resource==RESOURCE
+}
+
 internal interface CalendarApi {
     val account: String
     val local: String
+    fun describeOwnerResource(): OwnerResource?
+    fun observe()
     fun register()
     fun roster(): List<String>
     fun get(key: String): String?
@@ -30,6 +40,15 @@ private class Provider(context: Context) : CalendarApi {
     private val client = MySyncClient(context, identity, trust)
     override val account = identity.account
     override val local = identity.local
+    // 463603db has no verified cross-platform capability. Do not try ordinary KV.
+    override fun describeOwnerResource(): OwnerResource? = null
+    override fun observe() {
+        // Best effort only. A stale generation aborts the pass.
+        when (client.observe(RESOURCE,SyncWake::class.java.name,true).completion.toCompletableFuture().get()) {
+            Result.OwnerChanged, Result.AccountChanged -> error("MySync owner changed")
+            else -> Unit
+        }
+    }
     override fun register() = client.register(RESOURCE, "MyCal").checked()
     override fun roster() = client.roster().checked()
     override fun get(key: String) = when (val result = client.get(RESOURCE, key).completion.toCompletableFuture().get()) {
@@ -65,8 +84,10 @@ internal class CalendarSync(private val context: Context) {
     fun schedule() {
         val jobs = context.getSystemService(JobScheduler::class.java) ?: return
         val service = ComponentName(context, SyncJob::class.java)
-        if (jobs.getPendingJob(100)?.service != service)
-            jobs.schedule(JobInfo.Builder(100, service).setPeriodic(900000).setPersisted(true).build())
+        val current = jobs.getPendingJob(100)
+        val recovery = 6 * 60 * 60 * 1000L
+        if (current?.service != service || current.isPeriodic)
+            jobs.schedule(JobInfo.Builder(100, service).setMinimumLatency(recovery).setOverrideDeadline(recovery+900000L).setPersisted(true).build())
     }
 
     fun sync(done: () -> Unit = {}) {
@@ -83,8 +104,11 @@ internal class CalendarSync(private val context: Context) {
     internal fun reconcile(api: CalendarApi) {
         val binding = api.account + "/" + api.local
         val pinned = owner.getString("binding", null)
-        check(pinned == binding || (pinned == null && owner.edit().putString("binding", binding).commit()))
+        check(pinned == null || pinned == binding)
+        check(api.describeOwnerResource()?.matches() == true) { "MySync family unavailable" }
+        if (pinned == null) check(owner.edit().putString("binding", binding).commit())
         api.register()
+        api.observe()
         val store = EventStore(context)
         val local = store.files()
         val referenced = mutableSetOf<String>()
@@ -136,6 +160,16 @@ internal class CalendarSync(private val context: Context) {
     companion object {
         private val worker = Executors.newSingleThreadExecutor()
         private val viewLock = Any()
+    }
+}
+
+class SyncWake : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!trust.verifyWake(context, this, intent)) return
+        // A wake conveys no data. Coalesce bursts and inspect a fresh client.
+        val jobs = context.getSystemService(JobScheduler::class.java) ?: return
+        jobs.schedule(JobInfo.Builder(101,ComponentName(context,SyncJob::class.java))
+            .setOverrideDeadline(5000).build())
     }
 }
 

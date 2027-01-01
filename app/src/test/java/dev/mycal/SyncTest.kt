@@ -23,6 +23,12 @@ class SyncTest {
     private inner class Api : CalendarApi {
         override var account = "c".repeat(64)
         override var local = phone
+        val verified = OwnerResource("dev.mycal","mycal-v1",1,1L)
+        var description: OwnerResource? = verified
+        var observations = 0
+        var reads = 0
+        override fun describeOwnerResource() = description
+        override fun observe() { check(registrations>0); observations++ }
         var admitted = true
         var registrations = 0
         var writes = 0
@@ -30,7 +36,7 @@ class SyncTest {
         val values = mutableMapOf<String,String>()
         override fun register() { check(admitted); registrations++ }
         override fun roster() = listOf(phone,desktop)
-        override fun get(key: String) = values[key]
+        override fun get(key: String): String? { reads++; return values[key] }
         override fun put(key: String, value: String) {
             writes++
             assertTrue(key.startsWith("event/") || key=="head/$phone")
@@ -45,11 +51,47 @@ class SyncTest {
             val activity=it.get()
             val job=activity.getSystemService(JobScheduler::class.java)!!.getPendingJob(100)!!
             assertTrue(job.isPersisted)
+            assertFalse(job.isPeriodic)
+            assertEquals(21600000L,job.minLatencyMillis)
+            SyncWake().onReceive(app,android.content.Intent("com.smallthingz.centeral.RESOURCE_CHANGED"))
+            assertNull(activity.getSystemService(JobScheduler::class.java)!!.getPendingJob(101))
             assertEquals(SyncJob::class.java.name,job.service.className)
             activity.changeView(true)
             assertTrue(activity.getPreferences(0).getString("weekRevision",null)!!.endsWith("_1"))
             assertEquals(event.title,store.events().single().title)
         }
+    }
+
+    @Test fun genericSuccessCannotForkCalendarBeforeVerifiedFamilyAppears() {
+        val api=Api()
+        store.save(event)
+        sync.choose(true)
+        val pending=store.files()
+        val expected=api.verified
+        for (bad in listOf(null,expected.copy(family="android-only"),
+            expected.copy(scope=0),expected.copy(resource="other"),
+            expected.copy(capabilities=2L))) {
+            api.description=bad
+            assertTrue(api.admitted) // Ordinary registration and writing would succeed.
+            assertThrows(IllegalStateException::class.java) { sync.reconcile(api) }
+            assertEquals(0,api.registrations+api.writes+api.reads+api.observations)
+            assertFalse(app.getSharedPreferences("mySync",0).contains("binding"))
+            assertEquals(pending,store.files())
+        }
+        api.description=expected
+        repeat(3) { sync.reconcile(api) }
+        assertEquals(3,api.observations)
+        assertEquals(2,api.writes)
+        val name=pending.keys.single()
+        assertEquals(pending[name],api.get("event/$name"))
+        val head=JSONObject(api.get("head/$phone")!!)
+        assertEquals(name,head.getJSONArray("events").getString(0))
+        assertTrue(head.getString("week").endsWith("_1"))
+        api.description=null
+        store.save(event.copy(title="Next pending edit"))
+        assertThrows(IllegalStateException::class.java) { sync.reconcile(api) }
+        assertEquals(2,api.writes)
+        assertEquals("Next pending edit",store.events().single().title)
     }
 
     @Test fun localEditStaysPendingUntilAdmissionThenPublishesExactlyOnce() {

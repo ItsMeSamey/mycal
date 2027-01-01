@@ -4,15 +4,38 @@
 // Only --test and --test-sync use this fixture. The latter lets the Android
 // test process exchange synthetic API responses with the desktop binary.
 namespace calendarSync {
+inline QByteArray descriptionValue(bool registered=false) {
+    QByteArray data("ODR1");
+    QDataStream out(&data,QIODevice::Append);
+    out << quint8(1) << quint32(1) << quint16(9);
+    out.writeRawData("dev.mycal",9);
+    out << quint16(4);
+    out.writeRawData("test",4);
+    out << quint8(registered);
+    if (registered) out.writeRawData(QByteArray(32,'s').constData(),32);
+    out << quint8(8);
+    out.writeRawData("mycal-v1",8);
+    out << quint8(registered);
+    if (registered) {
+        out.writeRawData(QByteArray(32,'k').constData(),32);
+        out << quint16(3);
+        out.writeRawData("rev",3);
+    }
+    return data;
+}
+
 struct Fixture {
     QJsonObject &values;
     QString account = QString(64,'c'), device = QString(64,'b');
-    int puts = 0, registrations = 0;
+    int puts = 0, registrations = 0, reads = 0;
+    std::optional<OwnerResource> description = OwnerResource::decode(descriptionValue());
+    auto describeOwnerResource() const { return description; }
     bool uncertain = false;
 
     QStringList devices() const { return {QString(64,'a'),QString(64,'b')}; }
     void prepare() { ++registrations; }
     std::optional<QByteArray> get(const QString &key) {
+        ++reads;
         if (!values.contains(key)) return {};
         return values.value(key).toString().toUtf8();
     }
@@ -39,9 +62,43 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
     source.save(sample);
     QSettings prefs(android+"/settings.ini",QSettings::IniFormat);
     prefs.setValue("week",true);
+    // The legacy provider would happily accept prepare and put under an
+    // unrelated identity. No resource access or owner pin may occur.
+    for (bool registered : {false,true}) {
+        const auto value=descriptionValue(registered);
+        if (!OwnerResource::decode(value) || OwnerResource::decode(value+"x")) return false;
+        if (registered) {
+            auto invalid=value;
+            invalid.back()=char(0xff);
+            if (OwnerResource::decode(invalid)) return false;
+            invalid=value.left(value.size()-5)+QByteArray::fromHex("0101")+QByteArray(257,'r');
+            if (OwnerResource::decode(invalid)) return false;
+        }
+        for (int n=0; n<value.size(); ++n)
+            if (OwnerResource::decode(value.left(n))) return false;
+        for (int index : {0,4,8,11,20,26,registered?59:27,registered?60:28}) {
+            auto corrupt=value;
+            corrupt[index]=char(corrupt[index]^1);
+            if (OwnerResource::decode(corrupt)) return false;
+        }
+    }
+    const auto expected = a.description;
+    const auto pendingNames = source.winners();
+    for (const auto &evidence : QList<std::optional<OwnerResource>>{
+             std::nullopt, OwnerResource{"linux-only","mycal-v1",1,1},
+             OwnerResource{"dev.mycal","mycal-v1",1,0},
+             OwnerResource{"dev.mycal","other",1,1},
+             OwnerResource{"dev.mycal","mycal-v1",0,1}}) {
+        a.description=evidence;
+        try { exchange(a,android); return false; } catch (const std::runtime_error &) {}
+        if (a.registrations || a.puts || a.reads || !values.isEmpty() ||
+            prefs.contains("mySyncOwner") || EventStore(android).winners()!=pendingNames) return false;
+    }
+    a.description=expected;
     a.uncertain = true;
     try { exchange(a,android); return false; } catch (const std::runtime_error &) {}
     a.uncertain = false;
+    exchange(a,android);
     exchange(a,android);
     if (a.puts!=2 || !preference(prefs).startsWith(QString(15,'0'))) return false;
     exchange(b,desktop);

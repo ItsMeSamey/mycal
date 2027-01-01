@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sync.hpp"
 #include "../mysync/clients/desktop/mysync.h"
 #include <QLibrary>
 #include <QStringList>
@@ -67,6 +68,20 @@ public:
             ids.append(id(bytes));
         }
         return ids;
+    }
+
+    std::optional<OwnerResource> describeOwnerResource() {
+        // Proposed optional ABI. Require an actual live response on this client
+        // even if the installed library exports the new symbol.
+        using Describe = mysync_status (*)(const mysync_client *, mysync_cancel *,
+                                            mysync_slice, mysync_buffer **);
+        auto describe = symbol<Describe>("mysync_v1_resource_describe");
+        mysync_buffer *raw=nullptr;
+        check(describe(client.get(),nullptr,slice(resource),&raw));
+        std::unique_ptr<mysync_buffer,decltype(buffer_free)> owner(raw,buffer_free);
+        if (!raw || buffer_len(raw)>512 || !buffer_data(raw)) return {};
+        return OwnerResource::decode(QByteArray(reinterpret_cast<const char*>(buffer_data(raw)),
+                                                qsizetype(buffer_len(raw))));
     }
 
     void prepare() {

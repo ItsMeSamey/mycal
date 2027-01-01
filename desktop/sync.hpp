@@ -6,6 +6,8 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <atomic>
+#include <QDataStream>
+#include <optional>
 
 namespace calendarSync {
 inline const QString uuidPattern = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -32,6 +34,52 @@ inline void choose(QSettings &prefs, bool week) {
     auto previous = preference(prefs).left(15).toLongLong();
     apply(prefs,stamp(week,std::max(QDateTime::currentMSecsSinceEpoch(),previous+1)));
 }
+
+// DescribeOwnerResourceV1 returns an ODR1 Value, never a user-writable KV.
+struct OwnerResource {
+    QByteArray family, resource;
+    quint8 scope;
+    quint32 capabilities;
+    bool matches() const {
+        return scope==1 && (capabilities & 1u) && family=="dev.mycal" && resource=="mycal-v1";
+    }
+
+    static std::optional<OwnerResource> decode(const QByteArray &value) {
+        QDataStream stream(value); // ORE big-endian integers
+        auto read = [&](int n) {
+            QByteArray bytes(n,char(0));
+            if (stream.readRawData(bytes.data(),n)!=n) stream.setStatus(QDataStream::ReadPastEnd);
+            return bytes;
+        };
+        if (read(4)!="ODR1") return {};
+        OwnerResource result{};
+        quint16 length=0;
+        quint8 binding=0, size=0, registered=0;
+        stream >> result.scope >> result.capabilities >> length;
+        if (length!=9) return {}; // Only dev.mycal
+        result.family=read(length);
+        stream >> length;
+        if (length==0 || length>128) return {};
+        read(length); // Canonical namespace is opaque, never an identity override.
+        stream >> binding;
+        if (binding>1) return {};
+        if (binding) read(32);
+        stream >> size;
+        if (size!=8) return {};
+        result.resource=read(size);
+        stream >> registered;
+        if (registered>1) return {};
+        if (registered) {
+            read(32);
+            stream >> length;
+            if (length>256) return {};
+            auto revision=read(length);
+            if (QString::fromUtf8(revision).toUtf8()!=revision) return {};
+        }
+        if (stream.status()!=QDataStream::Ok || !stream.atEnd() || !result.matches()) return {};
+        return result;
+    }
+};
 
 struct Head {
     QStringList events;
@@ -83,6 +131,10 @@ QString reconcile(Api &api, const QString &path, QString week, const std::atomic
     const auto owner = api.account + "/" + api.device;
     if (prefs.contains("mySyncOwner") && prefs.value("mySyncOwner").toString()!=owner)
         throw std::runtime_error("MySync account or device changed");
+    check();
+    const auto description = api.describeOwnerResource();
+    if (!description || !description->matches())
+        throw std::runtime_error("MySync does not verify this calendar family");
     if (!prefs.contains("mySyncOwner")) {
         prefs.setValue("mySyncOwner",owner);
         prefs.sync();

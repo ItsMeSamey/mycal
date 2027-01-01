@@ -70,7 +70,6 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (draft==null && LocalDate.now()!=renderedDay) render()
             nowColumn?.invalidate()
-            sync()
             tasks.postDelayed(this,60000-System.currentTimeMillis()%60000)
         }
     }
@@ -102,21 +101,9 @@ class MainActivity : ComponentActivity() {
         draft=null
         render()
     }
-    private fun sync() {
-        val before=store.events()
-        calendarSync.sync { runOnUiThread {
-            if (isDestroyed || !visible || draft!=null) return@runOnUiThread
-            val week=getPreferences(MODE_PRIVATE).getBoolean("weekly",weekly)
-            if (week!=weekly || before!=store.events()) {
-                if (week!=weekly) weekOffset=null
-                weekly=week
-                render()
-            }
-        } }
-    }
+    private fun sync() = calendarSync.sync()
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        calendarSync.schedule()
         val prefs=getPreferences(MODE_PRIVATE)
         monthScale=prefs.getFloat("monthScale",1f)
         weekScale=prefs.getFloat("weekScale",1f)
@@ -163,11 +150,34 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible=true
+        calendarSync.schedule()
+        contentResolver.registerContentObserver(UPCOMING,false,localChanges)
+        getPreferences(MODE_PRIVATE).registerOnSharedPreferenceChangeListener(viewChanges)
+        if (draft==null) weekly=getPreferences(MODE_PRIVATE).getBoolean("weekly",weekly)
         store.reconcile()
         if (draft==null) render()
         refresh.run()
+        sync()
     }
-    override fun onPause() { visible=false; tasks.removeCallbacks(refresh); super.onPause() }
+    private val localChanges = object : android.database.ContentObserver(tasks) {
+        override fun onChange(selfChange: Boolean) {
+            if (visible && draft==null) render()
+        }
+    }
+    private val viewChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs,key ->
+        if (key=="weekly" && visible && draft==null && prefs.getBoolean(key,weekly)!=weekly) {
+            weekly=prefs.getBoolean(key,weekly)
+            weekOffset=null
+            render()
+        }
+    }
+    override fun onPause() {
+        visible=false
+        contentResolver.unregisterContentObserver(localChanges)
+        getPreferences(MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(viewChanges)
+        tasks.removeCallbacks(refresh)
+        super.onPause()
+    }
     override fun onStop() { picker?.dismiss(); super.onStop() }
     private fun release() {
         dismissPicker()
