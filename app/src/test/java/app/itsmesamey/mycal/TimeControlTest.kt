@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.provider.Settings
 import android.view.View

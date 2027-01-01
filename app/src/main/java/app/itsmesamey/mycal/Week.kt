@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable

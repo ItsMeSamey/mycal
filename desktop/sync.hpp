@@ -39,13 +39,14 @@ inline void choose(QSettings &prefs, bool week) {
 // DescribeOwnerResourceV1 returns an ODR1 Value, never a user-writable KV.
 struct OwnerResource {
     static constexpr qsizetype maxFrame = 768;
+    static constexpr char ownerFamily[] = "app.itsmesamey.mycal";
     QByteArray family, resource;
     quint8 scope;
     quint32 capabilities;
     QByteArray bindingSha256;
     bool matches() const {
         return scope==1 && (capabilities & 1u) && !(capabilities & ~31u)
-            && bindingSha256.size()==32 && family=="dev.mycal" && resource=="mycal-v1";
+            && bindingSha256.size()==32 && family==ownerFamily && resource=="mycal-v1";
     }
 
     static std::optional<OwnerResource> decode(const QByteArray &value) {
@@ -61,7 +62,7 @@ struct OwnerResource {
         quint16 length=0;
         quint8 binding=0, size=0, registered=0;
         stream >> result.scope >> result.capabilities >> length;
-        if (length!=9) return {}; // Only dev.mycal
+        if (length!=sizeof(ownerFamily)-1) return {};
         result.family=read(length);
         stream >> length;
         if (length==0 || length>128) return {};

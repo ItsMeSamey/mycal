@@ -7,8 +7,8 @@ namespace calendarSync {
 inline QByteArray descriptionValue(bool registered=false) {
     QByteArray data("ODR1");
     QDataStream out(&data,QIODevice::Append);
-    out << quint8(1) << quint32(1) << quint16(9);
-    out.writeRawData("dev.mycal",9);
+    out << quint8(1) << quint32(1) << quint16(20);
+    out.writeRawData("app.itsmesamey.mycal",20);
     out << quint16(4);
     out.writeRawData("test",4);
     out << quint8(1);
@@ -66,6 +66,7 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
     // unrelated identity. No resource access or owner pin may occur.
     for (bool registered : {false,true}) {
         const auto value=descriptionValue(registered);
+        constexpr int namespaceOffset=11+20, bindingOffset=namespaceOffset+2+4, resourceOffset=bindingOffset+1+32;
         if (!OwnerResource::decode(value) || OwnerResource::decode(value+"x")) return false;
         auto supported=value;
         supported[8]=31;
@@ -77,17 +78,17 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
         }
         for (const auto &name : {QByteArray(), QByteArray("bad/namespace"),QByteArray("a b"),
                                   QByteArray(1,char(0xff)),QByteArray(129,'x')}) {
-            auto malformed=value.left(20)+char(0)+char(name.size())+name+value.mid(26);
+            auto malformed=value.left(namespaceOffset)+char(0)+char(name.size())+name+value.mid(bindingOffset);
             if (OwnerResource::decode(malformed)) return false;
         }
-        if (!OwnerResource::decode(value.left(20)+char(0)+char(128)+QByteArray(124,'Z')+"._:-"+value.mid(26)))
+        if (!OwnerResource::decode(value.left(namespaceOffset)+char(0)+char(128)+QByteArray(124,'Z')+"._:-"+value.mid(bindingOffset)))
             return false;
         for (int size : {0,31,33}) {
-            auto badBinding=value.left(26)+char(size==0 ? 0 : 1)+QByteArray(size,'s')+value.mid(59);
+            auto badBinding=value.left(bindingOffset)+char(size==0 ? 0 : 1)+QByteArray(size,'s')+value.mid(resourceOffset);
             if (OwnerResource::decode(badBinding)) return false;
         }
         auto badTag=value;
-        badTag[26]=2;
+        badTag[bindingOffset]=2;
         if (OwnerResource::decode(badTag)) return false;
         if (registered) {
             auto prefix=value.left(value.size()-5);
@@ -102,7 +103,7 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
         }
         for (int n=0; n<value.size(); ++n)
             if (OwnerResource::decode(value.left(n))) return false;
-        for (int index : {0,4,8,11,20,26,59,60}) {
+        for (int index : {0,4,8,11,namespaceOffset,bindingOffset,resourceOffset,resourceOffset+1}) {
             auto corrupt=value;
             corrupt[index]=char(corrupt[index]^1);
             if (OwnerResource::decode(corrupt)) return false;
@@ -113,11 +114,11 @@ inline bool testSync(const QString &path, const QJsonObject &sample) {
     const auto pendingNames = source.winners();
     for (const auto &evidence : QList<std::optional<OwnerResource>>{
              std::nullopt, OwnerResource{"linux-only","mycal-v1",1,1,digest},
-             OwnerResource{"dev.mycal","mycal-v1",1,0,digest},
-             OwnerResource{"dev.mycal","other",1,1,digest},
-             OwnerResource{"dev.mycal","mycal-v1",0,1,digest},
-             OwnerResource{"dev.mycal","mycal-v1",1,33,digest},
-             OwnerResource{"dev.mycal","mycal-v1",1,1,{}}}) {
+             OwnerResource{"app.itsmesamey.mycal","mycal-v1",1,0,digest},
+             OwnerResource{"app.itsmesamey.mycal","other",1,1,digest},
+             OwnerResource{"app.itsmesamey.mycal","mycal-v1",0,1,digest},
+             OwnerResource{"app.itsmesamey.mycal","mycal-v1",1,33,digest},
+             OwnerResource{"app.itsmesamey.mycal","mycal-v1",1,1,{}}}) {
         a.description=evidence;
         try { exchange(a,android); return false; } catch (const std::runtime_error &) {}
         if (a.registrations || a.puts || a.reads || !values.isEmpty() ||

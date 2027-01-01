@@ -19,9 +19,9 @@ elseif(APPLE)
     set_source_files_properties(mycal.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_target_properties(MyCal PROPERTIES
         MACOSX_BUNDLE_ICON_FILE mycal.icns
-        MACOSX_BUNDLE_GUI_IDENTIFIER dev.mycal.MyCal)
+        MACOSX_BUNDLE_GUI_IDENTIFIER itsmesamey.mycal)
 elseif(UNIX)
     install(FILES mycal.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-    install(FILES dev.mycal.MyCal.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES itsmesamey.mycal.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 endif()
 install(TARGETS MyCal RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} BUNDLE DESTINATION .)

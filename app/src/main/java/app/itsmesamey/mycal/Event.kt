@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import org.json.JSONObject
 import java.time.LocalDate

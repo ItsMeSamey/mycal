@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.app.*
 import android.content.*
@@ -8,7 +8,7 @@ import android.text.format.DateFormat
 import java.util.Date
 import java.util.UUID
 
-internal val UPCOMING = Uri.parse("content://dev.mycal.events/upcoming")
+internal val UPCOMING = Uri.parse("content://app.itsmesamey.mycal.events/upcoming")
 private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 private const val CHANNEL = "events"
 private val lock = Any()

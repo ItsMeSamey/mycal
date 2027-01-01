@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.app.job.*
 import android.content.*
@@ -25,7 +25,7 @@ internal data class OwnerResource(
     val namespace: String, val bindingSha256: ByteArray?
 ) {
     fun matches() = scope==1 && capabilities in 1L..31L && (capabilities and 1L)!=0L &&
-        family=="dev.mycal" && resourceId==RESOURCE && bindingSha256?.size==32 &&
+        family=="app.itsmesamey.mycal" && resourceId==RESOURCE && bindingSha256?.size==32 &&
         namespace.matches(Regex("[A-Za-z0-9._:-]{1,128}"))
 }
 
@@ -45,9 +45,9 @@ private class Provider(context: Context) : CalendarApi {
     private val client = MySyncClient(context, identity, trust)
     override val account = identity.account
     override val local = identity.local
-    // Await MySyncClient.describeResource(RESOURCE) on this exact client.
-    // The pinned SDK cannot prove the family. Never substitute a generic registration.
-    override fun describeOwnerResource(): OwnerResource? = null
+    override fun describeOwnerResource() = client.describeResource(RESOURCE).checked().run {
+        OwnerResource(family, resourceId, scope, capabilities, namespace, bindingSha256)
+    }
     override fun observe(): Boolean {
         // Best effort only. A stale generation aborts the pass.
         return when (val result = client.observe(RESOURCE,SyncWake::class.java.name,true).completion.toCompletableFuture().get()) {

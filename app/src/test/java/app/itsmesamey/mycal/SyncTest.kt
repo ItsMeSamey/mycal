@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.app.job.JobScheduler
 import org.json.JSONObject
@@ -23,7 +23,7 @@ class SyncTest {
     private inner class Api : CalendarApi {
         override var account = "c".repeat(64)
         override var local = phone
-        val verified = OwnerResource("dev.mycal","mycal-v1",1,1L,"test:mycal",ByteArray(32){1})
+        val verified = OwnerResource("app.itsmesamey.mycal","mycal-v1",1,1L,"test:mycal",ByteArray(32){1})
         var description: OwnerResource? = verified
         var observations = 0
         var reads = 0
@@ -149,6 +149,24 @@ class SyncTest {
         val head=JSONObject(api.get("head/$phone")!!)
         assertTrue(head.getString("week").endsWith("_1"))
         assertEquals(name,head.getJSONArray("events").getString(0))
+    }
+
+    @Test fun losingVerifiedFamilyDefersIncomingDesktopChangesUntilFreshDiscovery() {
+        val api=Api()
+        sync.reconcile(api)
+        val name="${event.id}_${event.updated}_${event.id}.mycal"
+        api.values["event/$name"]=event.json()
+        api.values["head/$desktop"]="""{"events":["$name"],"week":""}"""
+        val reads=api.reads
+        api.description=api.verified.copy(family="other")
+        assertThrows(IllegalStateException::class.java) { sync.reconcile(api) }
+        assertEquals(1,api.registrations)
+        assertEquals(reads,api.reads)
+        assertTrue(store.files().isEmpty())
+        api.description=api.verified
+        sync.reconcile(api)
+        assertEquals(event,store.events().single())
+        assertEquals(1,api.writes)
     }
 
     @Test fun uncertainWriteAndAccountChanges() {

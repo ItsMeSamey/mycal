@@ -23,6 +23,7 @@ class Provider {
     MYCAL_API(abi_version);
     MYCAL_API(client_open);
     MYCAL_API(client_free);
+    MYCAL_API(resource_describe);
     MYCAL_API(resource_register);
     MYCAL_API(resource_get);
     MYCAL_API(resource_put);
@@ -71,13 +72,8 @@ public:
     }
 
     std::optional<OwnerResource> describeOwnerResource() {
-        // Proposed optional ABI. Require an actual live response on this client
-        // even if the installed library exports the new symbol.
-        using Describe = mysync_status (*)(const mysync_client *, mysync_cancel *,
-                                            mysync_slice, mysync_buffer **);
-        auto describe = symbol<Describe>("mysync_v1_resource_describe");
         mysync_buffer *raw=nullptr;
-        check(describe(client.get(),nullptr,slice(resource),&raw));
+        check(resource_describe(client.get(),nullptr,slice(resource),&raw));
         std::unique_ptr<mysync_buffer,decltype(buffer_free)> owner(raw,buffer_free);
         if (!raw || buffer_len(raw)>size_t(OwnerResource::maxFrame) || !buffer_data(raw)) return {};
         return OwnerResource::decode(QByteArray(reinterpret_cast<const char*>(buffer_data(raw)),

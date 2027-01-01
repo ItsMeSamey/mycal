@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import android.os.Bundle
 import android.text.format.DateFormat

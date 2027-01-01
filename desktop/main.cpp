@@ -525,7 +525,7 @@ int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setApplicationName("MyCal");
     app.setWindowIcon(calendarIcon());
-    app.setDesktopFileName("dev.mycal.MyCal");
+    app.setDesktopFileName("itsmesamey.mycal");
     auto type=app.font();
     if(type.pointSizeF()>0 && type.pointSizeF()<10) type.setPointSizeF(10);
     app.setFont(type);

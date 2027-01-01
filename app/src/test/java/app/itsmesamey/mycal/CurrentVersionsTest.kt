@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import java.util.UUID
 import org.junit.Assert.*

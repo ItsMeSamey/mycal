@@ -1,4 +1,4 @@
-package dev.mycal
+package app.itsmesamey.mycal
 
 import java.time.Instant
 import java.time.LocalDate
