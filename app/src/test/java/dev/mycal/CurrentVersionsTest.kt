@@ -3,7 +3,12 @@ package dev.mycal
 import java.util.UUID
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class CurrentVersionsTest {
     @Test fun winningTombstoneSurvivesAndMismatchedHeadsFail() {
         val snapshot = mutableMapOf<String, String>()
