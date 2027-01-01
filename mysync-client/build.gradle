@@ -1,0 +1,16 @@
+// Compile the pinned upstream client using the same AGP as the app.
+apply plugin: 'com.android.library'
+repositories { google(); mavenCentral() }
+android {
+ namespace 'com.smallthingz.mysync.client'
+ compileSdk 37
+ buildToolsVersion '37.0.0'
+ defaultConfig { minSdk 24 }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ sourceSets.main {
+  def client = rootProject.file('mysync/clients/android/src/main')
+  manifest.srcFile new File(client,'AndroidManifest.xml')
+  kotlin.srcDir new File(client,'kotlin')
+  resources.srcDir new File(client,'resources')
+ }
+}

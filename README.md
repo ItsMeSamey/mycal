@@ -1,6 +1,6 @@
 # MyCal
 
-Android and desktop calendar with an offline agenda, local reminders and shared event files via [MySync](https://github.com/ItsMeSamey/mysync). No external accounts.
+Android and desktop calendar with an offline agenda, local reminders and automatic private event sync via [MySync](https://github.com/ItsMeSamey/mysync). No external accounts.
 
 ## Repeat
 
@@ -18,9 +18,11 @@ See [desktop setup](desktop/README.md) for Linux, Windows and macOS. Keep MyCal 
 
 ## MySync
 
-Android continues syncing previously authorized MySync folders. New Android installs store events locally. The app has no folder picker. MySync requires an explicit grant for shared folders and uses separate app identities on Android and desktop. Desktop links are managed from Options.
+On devices linked to the same MySync account, MyCal uses the provider’s own-resource API. Android checks on launch, after edits and view changes, each foreground minute and through a periodic background job. Linux checks at startup, after changes and every ten seconds while running. No folder selection is required. Previously linked folders remain untouched. Local changes stay on the device when the provider is unavailable. A different account or device identity stops synchronization.
 
-Use a trusted folder. Files contain plain JSON, including notes, old versions and deletions. Disconnecting keeps both copies. Each change creates one immutable revision. The greatest millisecond update time wins per event, with filenames breaking ties. Keep device clocks aligned. Times are stored as instants and displayed in local time.
+The clients use the private KeyValue resource `mycal-v1` with display name `MyCal`. Each device publishes its own sorted list of winning event revisions at `head/<device>`, together with the Month or Week preference. Revision data lives at `event/<revision name>`. The greatest update timestamp wins per event with revision names breaking ties. Deletions are retained. Zoom, agenda visibility and notification history stay local. A fresh install reads the roster and existing heads before publishing anything.
+
+**Provider requirement.** The upstream client APIs are pinned to MySync `463603db`. That revision has the generic API but derives different identities for Linux and Android. Cross-platform delivery needs a compatible provider that binds installed `/usr/bin/MyCal` to the verified `dev.mycal` principal for this resource. The proposed mapping is under review. Merely installing a client build cannot enable it.
 
 ## Build
 
@@ -33,8 +35,8 @@ cmake -S desktop -B build/desktop
 cmake --build build/desktop --parallel 2
 ctest --test-dir build/desktop
 QT_QPA_PLATFORM=offscreen ./build/desktop/MyCal --exchange-test app/build/qt-exchange
-./gradlew :app:testDebugUnitTest :app:assembleRelease
+MYCAL_DESKTOP="$PWD/build/desktop/MyCal" ./gradlew :app:testDebugUnitTest --rerun :app:assembleRelease
 QT_QPA_PLATFORM=offscreen ./build/desktop/MyCal --exchange-test app/build/qt-exchange
 ```
 
-The two exchange commands around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). The desktop client is C++17 with SmallThingz Qt Widgets.
+Setting `MYCAL_DESKTOP` runs the paired Kotlin and Qt sync test with synthetic API values over stdin and stdout. The two exchange commands around the test run check a desktop to Android to desktop round trip in the ignored build directory. Release APKs require signing. The Android UI uses [SmallThingz/ui](https://github.com/SmallThingz/ui). The desktop client is C++17 with SmallThingz Qt Widgets.

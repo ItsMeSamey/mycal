@@ -5,7 +5,7 @@
 #include <QStandardPaths>
 #include <QJsonArray>
 #include <QPainter>
-#include <QFileDialog>
+#include <QThreadPool>
 #include <QMessageBox>
 #include <QTimer>
 #include <QSystemTrayIcon>
@@ -20,7 +20,8 @@
 #include <QApplication>
 #include <smallthingz/ui.hpp>
 #include <smallthingz/desktop_ui.hpp>
-#include "store.hpp"
+#include "provider.hpp"
+#include "sync_test.hpp"
 #include "prompts.hpp"
 #include "editor.hpp"
 #include "launcher.hpp"
@@ -133,13 +134,24 @@ class Window final : public QMainWindow {
     QPushButton *month=new QPushButton;
     QCalendarWidget *calendar=new QCalendarWidget;
     QSystemTrayIcon tray;
-    QAction *linkAction=nullptr;
+    QAction *syncAction=nullptr;
+    QThreadPool workers;
+    std::atomic_bool stopping{false};
+    bool syncing=false, pending=false, applyingView=true;
+    const bool useProvider;
+    const QString directory;
     QAction *agendaAction=nullptr;
     QTimer poll;
     QDate alertDay;
     QList<QJsonObject> series, events, reminders;
 public:
-    explicit Window(const QString &path):store(path),prefs(path+"/settings.ini",QSettings::IniFormat) {
+    ~Window() override {
+        stopping=true;
+        workers.waitForDone();
+    }
+
+    explicit Window(const QString &path, bool online=true)
+        :store(path),prefs(path+"/settings.ini",QSettings::IniFormat),useProvider(online),directory(path) {
         setWindowTitle("MyCal");
         resize(1080,680);
         auto *host=new Panel(Surface::Content);
@@ -209,7 +221,7 @@ public:
         auto *menu=new QMenu(more);
         more->setMenu(menu);
         more->setPopupMode(QToolButton::InstantPopup);
-        linkAction=menu->addAction("MySync",this,[this]{linkFolder();});
+        syncAction=menu->addAction("Sync now with MySync",this,[this]{requestSync();});
         tools->addWidget(more);
         tools->addSpacing(8);
         auto *create=new QPushButton("+  New event");
@@ -266,7 +278,10 @@ public:
         });
         auto switchView=[this,prev,next](int index){
             views->setCurrentIndex(index);
-            prefs.setValue("week",index==1);
+            if (!applyingView) {
+                calendarSync::choose(prefs,index==1);
+                requestSync();
+            }
             prev->setText(index ? "Previous week" : "Previous month");
             next->setText(index ? "Next week" : "Next month");
             bool shown=prefs.value(index?"weekAgenda":"monthAgenda",false).toBool();
@@ -289,6 +304,7 @@ public:
         grid->setFocus();
         refresh(true);
         if(prefs.value("week",false).toBool()) mode->setCurrentIndex(1); else switchView(0);
+        applyingView=false;
     }
 
     bool eventFilter(QObject *target,QEvent *event) override {
@@ -411,31 +427,47 @@ public:
             return;
         }
     }
-    void linkFolder() {
-        auto path=prefs.value("folder").toString();
-        if(!path.isEmpty()) {
-            if(!confirmAction(this,"Disconnect MySync?",
-                              "Syncing will stop. Your calendar and the files in this folder will stay in place.",
-                              "Disconnect",QDir::toNativeSeparators(path))) return;
-            path.clear();
-        } else {
-            path=QFileDialog::getExistingDirectory(this,"Choose a private MySync folder");
-            if(path.isEmpty() || !confirmAction(this,"Link this folder to MySync?",
-                "MyCal will merge event history in both directions, including deletions. Anyone with folder access can read your events.",
-                "Link folder",QDir::toNativeSeparators(path))) return;
+    void requestSync() {
+        if (!useProvider) return;
+        if (syncing) {
+            pending=true;
+            return;
         }
-        prefs.setValue("folder",path);
-        refresh(true);
+        syncing=true;
+        syncAction->setText("Syncing with MySync…");
+        const auto revision=calendarSync::preference(prefs);
+        workers.start([this,revision] {
+            QString result,error;
+            try {
+                calendarSync::Provider api;
+                result=calendarSync::reconcile(api,directory,revision,stopping);
+            } catch (const std::exception &e) {
+                error=QString::fromUtf8(e.what());
+            }
+            QMetaObject::invokeMethod(this,[this,result,error] {
+                syncing=false;
+                syncAction->setText(error.isEmpty() ? "Sync now with MySync" : "MySync offline · Retry");
+                syncAction->setToolTip(error);
+                if (calendarSync::apply(prefs,result)) {
+                    applyingView=true;
+                    mode->setCurrentIndex(result.endsWith('1') ? 1 : 0);
+                    applyingView=false;
+                }
+                refresh(false,false);
+                if (pending) {
+                    pending=false;
+                    requestSync();
+                }
+            },Qt::QueuedConnection);
+        });
     }
-    void refresh(bool force=false) {
-        auto path=prefs.value("folder").toString();
+    void refresh(bool force=false, bool sync=true) {
+        if (sync) requestSync();
         try {
-            force=store.sync(path) || force;
-            linkAction->setText(path.isEmpty()?"Link MySync":"MySync");
-            linkAction->setToolTip(path.isEmpty()?"Link MySync":path);
+            force=store.reload() || force;
         } catch(const std::exception &e) {
-            linkAction->setText("MySync offline");
-            linkAction->setToolTip(e.what());
+            syncAction->setText("Calendar unavailable");
+            syncAction->setToolTip(e.what());
             force=true;
         }
         if(force || today!=QDate::currentDate()) {
@@ -485,6 +517,18 @@ int main(int argc,char **argv) {
     DesktopUi ui(app);
     try {
         auto args=app.arguments();
+        if(args.size()>1 && args[1]=="--test-sync") {
+            QFile input,output;
+            if (args.size()!=3 || !input.open(stdin,QIODevice::ReadOnly)
+                || !output.open(stdout,QIODevice::WriteOnly)) return 1;
+            auto doc=QJsonDocument::fromJson(input.readAll());
+            if (!doc.isObject()) return 1;
+            auto values=doc.object();
+            calendarSync::Fixture fixture{values};
+            calendarSync::exchange(fixture,args[2]);
+            output.write(QJsonDocument(values).toJson(QJsonDocument::Compact));
+            return 0;
+        }
         if(args.size()==3 && args[1]=="--exchange-test") {
             EventStore exchange(args[2]);
             if(exchange.events().isEmpty()) {
@@ -504,16 +548,23 @@ int main(int argc,char **argv) {
             if(!tmp.isValid()) return 1;
             const auto day=QDate(2032,9,13);
             EventStore source(tmp.filePath("source")),peer(tmp.filePath("peer"));
-            auto shared=tmp.filePath("shared");
-            QDir().mkpath(shared);
+            if (!calendarSync::testSync(tmp.path(),sample(day,9,"Sample",1))) return 27;
+            QJsonObject values;
+            calendarSync::Fixture first{values},second=first;
+            second.device=QString(64,'a');
+            auto replicate=[&] {
+                calendarSync::exchange(first,tmp.filePath("source"));
+                calendarSync::exchange(second,tmp.filePath("peer"));
+            };
             source.save(sample(day,9,"Team check-in",0));
-            source.sync(shared);
-            if(!peer.sync(shared) || peer.events()!=source.events()) return 2;
+            replicate();
+            if(!peer.reload() || peer.events()!=source.events()) return 2;
             auto event=peer.events().first();
             event["deleted"]=true;
             peer.save(event);
-            peer.sync(shared);
-            if(!source.sync(shared) || !source.events().isEmpty()) return 3;
+            calendarSync::exchange(second,tmp.filePath("peer"));
+            calendarSync::exchange(first,tmp.filePath("source"));
+            if(!source.reload() || !source.events().isEmpty()) return 3;
             source.save(sample(day,9,"Team check-in",0));
             auto standup=sample(day,9,"Standup",0);
             standup["repeat"]="daily";
@@ -527,8 +578,8 @@ int main(int argc,char **argv) {
             monthly["repeat"]="monthly";
             auto months=expandEvents({monthly},QDate(2028,1,1),QDate(2028,3,31));
             if(months.size()!=2 || at(months.last(),"start").date()!=QDate(2028,3,31)) return 19;
-            source.sync(shared);
-            peer.sync(shared);
+            replicate();
+            peer.reload();
             auto copy=expandEvents(peer.events(),day.addDays(3),day.addDays(3));
             if(copy.isEmpty() || peer.series(copy.first())["start"]!=standup["start"]) return 20;
             source.save(sample(day.addDays(2),10,"Demo",3));
@@ -540,7 +591,7 @@ int main(int argc,char **argv) {
                 source.save(sample(day.addDays(dates[i]-13),10,label,i%5));
                 ++i;
             }
-            Window test(tmp.filePath("source"));
+            Window test(tmp.filePath("source"),false);
             test.select(day);
             test.show();
             app.processEvents();
@@ -673,5 +724,10 @@ int main(int argc,char **argv) {
         Window w(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
         w.show();
         return app.exec();
-    } catch(const std::exception &e) { QMessageBox::critical(nullptr,"MyCal",e.what()); return 1; }
+    } catch(const std::exception &e) {
+        if (app.arguments().contains("--test-sync") || app.arguments().contains("--test"))
+            qWarning("%s",e.what());
+        else QMessageBox::critical(nullptr,"MyCal",e.what());
+        return 1;
+    }
 }

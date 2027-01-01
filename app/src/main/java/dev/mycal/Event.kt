@@ -34,7 +34,7 @@ internal data class Version(val name: String, val event: Event) : Comparable<Ver
 }
 
 private const val UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-private val filename = Regex("($UUID_PATTERN)_([0-9]{1,15})_${UUID_PATTERN}\\.mycal")
+internal val filename = Regex("($UUID_PATTERN)_([0-9]{1,15})_${UUID_PATTERN}\\.mycal")
 
 internal fun parseVersion(name: String, raw: String): Version? {
     val match = filename.matchEntire(name) ?: return null

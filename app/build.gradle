@@ -9,7 +9,7 @@ android {
  defaultConfig {
   minSdk 28
   targetSdk 37
-  versionCode 4
+  versionCode 5
   versionName '0.1.0'
  }
  buildTypes {
@@ -23,6 +23,7 @@ android {
 }
 dependencies {
  implementation project(':native-ui')
+ implementation project(':mysync-client')
  testImplementation 'junit:junit:4.13.2'
  testImplementation 'org.robolectric:robolectric:4.16.1'
 }

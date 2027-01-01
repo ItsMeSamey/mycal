@@ -1,3 +1,4 @@
 rootProject.name='MyCal'
 include ':app', ':native-ui'
 project(':native-ui').projectDir=file('ui')
+include ':mysync-client'

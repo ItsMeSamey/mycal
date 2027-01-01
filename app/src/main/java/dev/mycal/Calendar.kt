@@ -36,7 +36,7 @@ fun reminderText(n: Int) = when {
 
 class MainActivity : ComponentActivity() {
     val store by lazy { EventStore(this) }
-    val folder by lazy { Folder(applicationContext) }
+    private val calendarSync by lazy { CalendarSync(applicationContext) }
     lateinit var ui: ScreenControls
     var date = LocalDate.now()
     var weekly = false
@@ -103,16 +103,20 @@ class MainActivity : ComponentActivity() {
         render()
     }
     private fun sync() {
-        val tree=folder.uri ?: return
         val before=store.events()
-        folder.sync { _ -> runOnUiThread {
-            if (folder.uri!=tree || isDestroyed) return@runOnUiThread
-            val changed=before!=store.events()
-            if (visible && changed && draft==null) render()
+        calendarSync.sync { runOnUiThread {
+            if (isDestroyed || !visible || draft!=null) return@runOnUiThread
+            val week=getPreferences(MODE_PRIVATE).getBoolean("weekly",weekly)
+            if (week!=weekly || before!=store.events()) {
+                if (week!=weekly) weekOffset=null
+                weekly=week
+                render()
+            }
         } }
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        calendarSync.schedule()
         val prefs=getPreferences(MODE_PRIVATE)
         monthScale=prefs.getFloat("monthScale",1f)
         weekScale=prefs.getFloat("weekScale",1f)
@@ -205,7 +209,8 @@ class MainActivity : ComponentActivity() {
     internal fun changeView(week:Boolean) {
         if (week==weekly) return
         weekly=week
-        getPreferences(MODE_PRIVATE).edit().putBoolean("weekly",week).apply()
+        calendarSync.choose(week)
+        sync()
         weekOffset=null
         render()
     }

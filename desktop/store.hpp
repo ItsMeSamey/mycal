@@ -75,35 +75,17 @@ class EventStore {
         return true;
     }
 
-    bool scan(const QDir &dir, bool shared) {
-        if (!dir.exists() || !dir.isReadable())
-            throw std::runtime_error(("Cannot access " + dir.absolutePath()).toStdString());
-        bool changed = false;
-        QSet<QString> present;
-        for (const auto &name : dir.entryList({"*.mycal"}, QDir::Files | QDir::NoSymLinks, QDir::Unsorted)) {
-            present.insert(name);
-            if (seen.contains(name)) continue;
-            auto data = read(dir.filePath(name));
-            if (data.size() > 98304 || QString::fromUtf8(data).size() > 32768) continue;
-            auto event = QJsonDocument::fromJson(data).object();
-            if (!valid(event, name)) continue;
-            if (shared) publish(local.filePath(name), data);
-            changed |= remember(event, name);
-        }
-        if (shared) {
-            for (const auto &name : seen) {
-                if (!present.contains(name))
-                    publish(dir.filePath(name), read(local.filePath(name)));
-            }
-        }
-        return changed;
+    static QJsonObject decode(const QString &name, const QByteArray &data) {
+        if (data.size() > 98304 || QString::fromUtf8(data).toUtf8() != data || QString::fromUtf8(data).size() > 32768) return {};
+        auto event = QJsonDocument::fromJson(data).object();
+        return valid(event, name) ? event : QJsonObject{};
     }
 
 public:
     explicit EventStore(QString path) : local(path) {
         if (path.isEmpty() || !local.mkpath("."))
             throw std::runtime_error(("Cannot create calendar directory " + path).toStdString());
-        sync();
+        reload();
     }
 
     void save(QJsonObject event) {
@@ -119,10 +101,39 @@ public:
         remember(event, name);
     }
 
-    bool sync(QString folder = {}) {
-        bool changed = scan(local, false);
-        if (!folder.isEmpty()) changed |= scan(QDir(folder), true);
+    bool reload() {
+        if (!local.exists() || !local.isReadable())
+            throw std::runtime_error(("Cannot access " + local.absolutePath()).toStdString());
+        bool changed = false;
+        for (const auto &name : local.entryList({"*.mycal"}, QDir::Files | QDir::NoSymLinks, QDir::Unsorted)) {
+            if (seen.contains(name)) continue;
+            auto event = decode(name, read(local.filePath(name)));
+            if (!event.isEmpty()) changed |= remember(event, name);
+        }
         return changed;
+    }
+
+    bool contains(const QString &name) const { return seen.contains(name); }
+
+    void importRevision(const QString &name, const QByteArray &data) {
+        auto event = decode(name, data);
+        if (event.isEmpty()) throw std::runtime_error("Invalid MyCal revision");
+        publish(local.filePath(name), data);
+        remember(event, name);
+    }
+
+    QStringList winners() const {
+        QStringList names;
+        for (const auto &r : latest) names.append(r.name); // Also retain tombstones.
+        names.sort();
+        return names;
+    }
+
+    QByteArray revision(const QString &name) const {
+        if (!seen.contains(name)) throw std::runtime_error("Unknown MyCal revision");
+        auto data = read(local.filePath(name));
+        if (decode(name, data).isEmpty()) throw std::runtime_error("Invalid local MyCal revision");
+        return data;
     }
 
     QJsonObject series(const QJsonObject &occurrence) const {
