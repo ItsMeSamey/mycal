@@ -120,9 +120,8 @@ internal class CalendarSync(private val context: Context) {
                 .putBoolean("weekly", remoteWeek.endsWith("_1")).apply()
             maxOf(remoteWeek, current)
         }
-        val files = store.files()
-        val heads = files.mapNotNull { (name, raw) -> parseVersion(name, raw) }
-            .groupBy { it.event.id }.values.map { it.maxOrNull()!!.name }.sorted()
+        val files = store.currentFiles()
+        val heads = files.keys.sorted()
         for (name in heads) if (name !in referenced) {
             val key = "event/$name"
             val old = api.get(key)

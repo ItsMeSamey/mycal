@@ -32,6 +32,9 @@ class EventStore(context: Context) {
     internal fun files(): Map<String, String> = prefs.all.entries
         .filter { it.key.endsWith(".mycal") }.associate { it.key to it.value as String }
 
+    // importFiles updates winners and tombstones atomically with their heads.
+    internal fun currentFiles() = currentVersions(prefs.all)
+
     fun save(event: Event) = synchronized(lock) {
         val previous = winner(event.id)?.event
         val updated = maxOf(System.currentTimeMillis(), (previous?.updated ?: 0) + 1)

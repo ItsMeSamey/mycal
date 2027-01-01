@@ -68,3 +68,13 @@ internal fun parseVersion(name: String, raw: String): Version? {
         Version(name, event)
     }.getOrNull()
 }
+
+internal fun currentVersions(snapshot: Map<String, *>): Map<String, String> = buildMap {
+    for ((key, value) in snapshot) {
+        if (!key.startsWith("head:")) continue
+        val name = value as String
+        val raw = snapshot.getValue(name) as String
+        check(parseVersion(name, raw)?.event?.id == key.removePrefix("head:"))
+        put(name, raw)
+    }
+}
