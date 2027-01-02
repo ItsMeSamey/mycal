@@ -3,11 +3,18 @@
 Native C++17, Qt 6 Widgets and [SmallThingz UI](https://github.com/SmallThingz/ui). Build with CMake 3.21+ and a Qt 6.3+ development kit. Set CMAKE_PREFIX_PATH to the Qt installation when necessary. From the repository root run
 
 ```sh
-git submodule update --init --recursive
-cmake -S desktop -B build/desktop -DCMAKE_BUILD_TYPE=Release
+git submodule update --init mysync
+# Supply a local Git repository containing the exact pinned SmallThingz UI commit.
+bash desktop/prepare-ui-source.sh /path/to/smallthingz-ui
+mkdir -p build/desktop-ui
+tar -xf mycal-desktop-ui-93f2a8da199f1fcaa49b5b344bd9655dd8389e0c.tar -C build/desktop-ui
+cmake -S desktop -B build/desktop -DCMAKE_BUILD_TYPE=Release \
+  -DMYCAL_DESKTOP_UI_ROOT="$PWD/build/desktop-ui/widgets"
 cmake --build build/desktop --config Release --parallel 2
 ctest --test-dir build/desktop -C Release --output-on-failure
 ```
+
+The generated source tar contains only the pinned desktop Qt closure and licenses, not the Android UI submodule. The Arch package uses the same tar: prepare it in the repository root before ordinary makepkg. Linux native palette builds require KConfigCore 6.23 or newer.
 
 Launch MyCal from the build directory. Windows multi-configuration generators use the Release directory. macOS builds an app bundle. The Linux executable needs the Qt 6 Widgets, Core and GUI libraries and a display plugin.
 

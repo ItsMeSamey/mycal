@@ -1,6 +1,8 @@
 #pragma once
 #include "prompts.hpp"
 #include <smallthingz/surface_palette.hpp>
+#include <smallthingz/effective_palette_binding.hpp>
+#include <QPointer>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDateTimeEdit>
@@ -73,27 +75,28 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event) 
     const auto frequency=event.value("repeat").toString();
     const bool series=!creating && !frequency.isEmpty();
     dialog.setWindowTitle(creating?"New event":series?"Edit series":"Edit event");
-    auto page=dialog.palette();
-    page.setColor(QPalette::Window,page.color(QPalette::Base));
-    dialog.setPalette(page);
+    bindBaseWindow(dialog);
     auto *layout=new QVBoxLayout(&dialog);
     const auto metrics=compactLayoutMetricsFor(dialog);
     const int line=dialog.fontMetrics().height(), unit=metrics.unit;
     const int space=unit*6;
     layout->setContentsMargins(space,space,space,space);
     layout->setSpacing(unit*3);
-    const auto palette=dialog.palette();
-    auto fill=ChromePalette::mix(palette.base().color(),palette.text().color(),palette.base().color().lightness()<128?.145:.065);
-    auto accent=palette.highlight().color();
-    auto fieldStyle=QString(
-        "QAbstractSpinBox, QComboBox, QPlainTextEdit {background:%1; border:1px solid transparent; padding:5px 8px;}"
-        "QAbstractSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {border-color:%2;}"
-        "QComboBox::drop-down,QDateEdit::drop-down {border:none; width:24px;}"
-    ).arg(fill.name(),accent.name());
+    auto bindField=[&](QWidget &widget) {
+        bindEffectivePalette(widget,[&widget](const QPalette &palette) {
+            const auto fill=ChromePalette::mix(palette.base().color(),palette.text().color(),palette.base().color().lightness()<128?.145:.065);
+            const auto style=QString(
+                "QAbstractSpinBox, QComboBox, QPlainTextEdit {background:%1; border:1px solid transparent; padding:5px 8px;}"
+                "QAbstractSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {border-color:%2;}"
+                "QComboBox::drop-down,QDateEdit::drop-down {border:none; width:24px;}"
+            ).arg(fill.name(),palette.highlight().color().name());
+            if(widget.styleSheet()!=style) widget.setStyleSheet(style);
+        });
+    };
     auto field=[&](QWidget *w,const QString &name) {
         w->setAccessibleName(name);
         w->setObjectName(name);
-        w->setStyleSheet(fieldStyle);
+        bindField(*w);
         w->setMinimumHeight(line+18);
         w->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     };
@@ -118,9 +121,12 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event) 
         auto *rule=new QWidget;
         rule->setFixedHeight(1);
         rule->setAutoFillBackground(true);
-        auto p=palette;
-        p.setColor(QPalette::Window,ChromePalette::mix(p.base().color(),p.text().color(),.14));
-        rule->setPalette(p);
+        bindEffectivePalette(*rule,[rule](const QPalette &palette) {
+            auto roles=paletteRoleOverrides(palette);
+            for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled})
+                roles.setColor(group,QPalette::Window,ChromePalette::mix(palette.color(group,QPalette::Base),palette.color(group,QPalette::Text),.14));
+            rule->setPalette(roles);
+        });
         layout->addWidget(rule);
     };
     divider();
@@ -256,11 +262,20 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event) 
     }
     swatches->addStretch();
     row("Color","view-grid",colors->button(0))->addLayout(swatches);
-    QObject::connect(colors,&QButtonGroup::idToggled,&dialog,[=](int id,bool checked){
-        if(!checked) return;
-        auto p=palette;
-        p.setColor(QPalette::Window,category(id,palette));
-        stripe->setPalette(p);
+    stripe->setObjectName("calendarCategoryStripe");
+    auto updateStripe=[stripe,choice=QPointer<QButtonGroup>(colors)](const QPalette &palette) {
+        if(!choice || choice->checkedId()<0) return;
+        auto roles=paletteRoleOverrides(palette);
+        for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) {
+            auto selected=palette;
+            selected.setCurrentColorGroup(group);
+            roles.setColor(group,QPalette::Window,category(choice->checkedId(),selected));
+        }
+        stripe->setPalette(roles);
+    };
+    bindEffectivePalette(*stripe,updateStripe);
+    QObject::connect(colors,&QButtonGroup::idToggled,stripe,[updateStripe](int,bool checked){
+        if(checked) updateStripe(qApp->palette());
     });
     colors->button(qBound(0,event.value("color").toInt(),4))->setChecked(true);
     auto *notes=new QPlainTextEdit;
@@ -268,7 +283,8 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event) 
     notes->setPlainText(event.value("notes").toString());
     notes->setPlaceholderText("Add notes");
     notes->setAccessibleName("Notes");
-    notes->setStyleSheet(fieldStyle);
+    notes->setObjectName("calendarNotes");
+    bindField(*notes);
     notes->setMinimumHeight(3*line+12);
     layout->addWidget(notes,1);
     new QShortcut(QKeySequence::mnemonic("&Notes"),&dialog,[notes]{notes->setFocus();});
@@ -297,12 +313,8 @@ inline std::optional<QJsonObject> editEvent(QWidget *parent, QJsonObject event) 
     cancel->setAutoDefault(false);
     save->setDefault(true);
     save->setObjectName("save");
-    save->setProperty("smallthingzPrimary",true);
+    bindPrimaryAction(*save);
     save->setShortcut(QKeySequence("Ctrl+Return"));
-    auto action=palette;
-    action.setColor(QPalette::WindowText,accent.darker(125));
-    action.setColor(QPalette::Base,palette.highlightedText().color());
-    save->setPalette(action);
     for(auto *button:{cancel,save}) {
         button->setMinimumSize(line*6,line+20);
         footer->addWidget(button);

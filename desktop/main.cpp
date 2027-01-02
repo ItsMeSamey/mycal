@@ -2,6 +2,10 @@
 #include <QTabBar>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QPointer>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QJsonArray>
 #include <QPainter>
@@ -25,6 +29,7 @@
 #include <QApplication>
 #include <smallthingz/ui.hpp>
 #include <smallthingz/desktop_ui.hpp>
+#include <smallthingz/effective_palette_binding.hpp>
 #include "provider.hpp"
 #include "sync_test.hpp"
 #include "prompts.hpp"
@@ -274,9 +279,7 @@ public:
         tools->addStretch();
         mode->setAccessibleName("Calendar view");
         mode->setDrawBase(false);
-        auto tabs=mode->palette();
-        tabs.setColor(QPalette::Window,tabs.base().color());
-        mode->setPalette(tabs);
+        bindBaseWindow(*mode);
         auto tabFont=font(); tabFont.setWeight(QFont::DemiBold); mode->setFont(tabFont);
         mode->setExpanding(false);
         useFlatTabs(mode);
@@ -302,11 +305,8 @@ public:
         auto *create=new QPushButton("+  New event");
         connect(create,&QPushButton::clicked,this,[this]{edit({});});
         create->setShortcut(QKeySequence::New);
-        create->setProperty("smallthingzPrimary",true);
-        auto primary=palette();
-        primary.setColor(QPalette::WindowText,primary.highlight().color().darker(125));
-        primary.setColor(QPalette::Base,primary.highlightedText().color());
-        create->setPalette(primary);
+        create->setObjectName("calendarNewEvent");
+        bindPrimaryAction(*create);
         create->setMinimumSize(108,36);
         tools->addWidget(create);
         auto *split=new QSplitter;
@@ -902,17 +902,263 @@ static QJsonObject sample(QDate day,int hour,QString title,int color) {
             {"deleted",false},{"notes",""},{"color",color},{"reminder",10}};
 }
 
+
+// Private ordinary executable fixture: same existing widgets stay mounted
+// across three effective application-palette changes. A separate real named
+// native profile transition must still qualify the platform watcher.
+static bool testLivePaletteRoles(QApplication &app,bool named=false) {
+    auto fail=[](const char *stage) { qWarning() << "MYCAL_PALETTE_FIXTURE_FAIL" << stage;return false; };
+    QTemporaryDir tmp;
+    if(!tmp.isValid())return fail("temporary directory");
+    const auto initial=app.palette();
+    struct Restore {QApplication &app;QPalette palette;bool synthetic;~Restore(){if(synthetic)app.setPalette(palette);}} restore{app,initial,!named};
+    Window window(tmp.path(),false);
+    window.show();app.processEvents();
+    QPointer<QTabBar> tabs=window.findChild<QTabBar*>();
+    QPointer<QPushButton> create=window.findChild<QPushButton*>("calendarNewEvent");
+    if(!tabs || !create)return fail("mounted main controls missing");
+    auto palette=[&](bool dark,const QColor &accent){
+        auto roles=initial;
+        for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) {
+            roles.setColor(group,QPalette::Base,dark?QColor("#202327"):QColor("#f7f8f9"));
+            roles.setColor(group,QPalette::Window,dark?QColor("#303338"):QColor("#e3e4e5"));
+            roles.setColor(group,QPalette::Text,dark?QColor("#dddddf"):QColor("#192028"));
+            roles.setColor(group,QPalette::WindowText,dark?QColor("#eeeeef"):QColor("#24272a"));
+            roles.setColor(group,QPalette::Highlight,group==QPalette::Disabled?QColor("#667788"):accent);
+            roles.setColor(group,QPalette::HighlightedText,dark?QColor("#ffffff"):QColor("#101010"));
+            roles.setColor(group,QPalette::ButtonText,group==QPalette::Disabled?QColor("#8899aa"):roles.color(group,QPalette::Text));
+        }
+        return roles;
+    };
+    const QList<QPalette> changes{palette(false,QColor("#2876c0")),palette(true,QColor("#cf8040")),palette(false,QColor("#437e55"))};
+    const QString configPath="/profile/config/kdeglobals";
+    const QByteArray lightConfig="[General]\nColorScheme=BreezeLight\n";
+    const QList<QByteArray> namedSteps{lightConfig+"AccentColor=151,47,109\n","[General]\nColorScheme=BreezeDark\n",lightConfig};
+    auto readProfile=[](const QString &path) {
+        QFile file(path);
+        if(!file.open(QIODevice::ReadOnly))return QByteArray{};
+        return file.readAll();
+    };
+    auto role=[](const QByteArray &bytes,const QByteArray &section,const QByteArray &key) {
+        bool in=false;
+        for(const auto &line:bytes.split('\n')) {
+            if(line.startsWith('['))in=line=="[Colors:"+section+"]";
+            if(in&&line.startsWith(key+'=')) {
+                const auto rgb=line.mid(key.size()+1).split(',');
+                if(rgb.size()==3)return QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt());
+                return QColor{};
+            }
+        }
+        return QColor{};
+    };
+    const auto light=named?readProfile("/profiles/BreezeLight.colors"):QByteArray{};
+    const auto dark=named?readProfile("/profiles/BreezeDark.colors"):QByteArray{};
+    if(named&&(light.isEmpty()||dark.isEmpty()||readProfile(configPath)!=lightConfig))return fail("named fixture profile input");
+    auto namedMatches=[&](int step){
+        const auto &profile=step==1?dark:light;
+        const auto window=role(profile,"Window","BackgroundNormal"),base=role(profile,"View","BackgroundNormal"),
+            highlight=step==0?QColor(151,47,109):role(profile,"Selection","BackgroundNormal");
+        if(!window.isValid()||!base.isValid()||!highlight.isValid())return false;
+        for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) {
+            const auto p=app.palette();
+            if(p.color(group,QPalette::Window)!=window||p.color(group,QPalette::Base)!=base||
+                p.color(group,QPalette::Highlight)!=highlight)return false;
+        }
+        return true;
+    };
+    if(named&&!namedMatches(2))return fail("initial named palette");
+    auto primary=[&](QPushButton *button,const QPalette &effective,bool destructive=false,bool report=true){
+        if(!button || !button->property("smallthingzPrimary").toBool())return report?fail("primary property or owner"):false;
+        for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) {
+            const auto red=destructive&&group!=QPalette::Disabled;
+            if(button->palette().color(group,QPalette::Highlight)!=(red?QColor("#b32635"):effective.color(group,QPalette::Highlight)) ||
+               button->palette().color(group,QPalette::HighlightedText)!=(red?QColor(Qt::white):effective.color(group,QPalette::HighlightedText)) ||
+               button->palette().color(group,QPalette::ButtonText)!=effective.color(group,QPalette::ButtonText)) {
+                if(report)qWarning() << "MYCAL_PALETTE_PRIMARY_ROLE" << button->objectName() << int(group)
+                    << "actual" << button->palette().color(group,QPalette::Highlight)
+                    << button->palette().color(group,QPalette::HighlightedText)
+                    << button->palette().color(group,QPalette::ButtonText)
+                    << "expected" << (red?QColor("#b32635"):effective.color(group,QPalette::Highlight))
+                    << (red?QColor(Qt::white):effective.color(group,QPalette::HighlightedText))
+                    << effective.color(group,QPalette::ButtonText);
+                return false;
+            }
+        }
+        return true;
+    };
+    auto mounted=[&](const QPalette &effective,bool report=true){
+        if(!tabs || !create || !primary(create,effective,false,report))return report?fail("main primary"):false;
+        for(auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled})
+            if(tabs->palette().color(group,QPalette::Window)!=effective.color(group,QPalette::Base)) {
+                if(report)qWarning() << "MYCAL_PALETTE_TAB_ROLE" << int(group)
+                    << tabs->palette().color(group,QPalette::Window) << effective.color(group,QPalette::Base);
+                return false;
+            }
+        return true;
+    };
+    auto primaryPixel=[&](QPushButton *button,const QPalette &effective,bool destructive=false) {
+        if(!button || !button->isVisible())return false;
+        QStyleOptionButton option;option.initFrom(button);
+        const auto group=option.palette.currentColorGroup();
+        const auto enabled=option.state.testFlag(QStyle::State_Enabled);
+        const auto expected=enabled?(destructive?QColor("#b32635"):effective.color(group,QPalette::Highlight))
+                                   :effective.color(group,QPalette::Button);
+        const auto image=button->grab().toImage();
+        if(image.width()<4 || image.height()<4)return false;
+        const auto actual=image.pixelColor(1,image.height()/2);
+        qWarning()<<"MYCAL_PALETTE_SETTLED_PIXEL"<<button->objectName()<<int(group)<<enabled<<actual<<expected;
+        return actual==expected;
+    };
+    // QApplication's authoritative palette can update before normal QWidget
+    // ApplicationPaletteChange delivery. V7 proved both real inherited
+    // widget roles and pixels converge through the event loop. Yield genuine
+    // queued turns until the SAME oracle holds, within existing fixture
+    // deadlines; never set a widget palette or force a style repolish.
+    auto settle=[&](const char *stage,int step,int budget,const QElapsedTimer &timer,auto ready,auto alive) {
+        const qint64 watcherNs=timer.nsecsElapsed();
+        const bool immediate=alive()&&timer.elapsed()<=budget&&ready();bool okay=immediate;int turns=0;
+        while(!okay&&alive()&&timer.elapsed()<budget) {
+            QEventLoop loop;
+            QMetaObject::invokeMethod(&loop,&QEventLoop::quit,Qt::QueuedConnection);
+            loop.exec(QEventLoop::AllEvents);
+            ++turns;okay=alive()&&timer.elapsed()<=budget&&ready();
+        }
+        const auto totalNs=timer.nsecsElapsed();
+        qWarning()<<"MYCAL_PALETTE_EVENT_CONVERGENCE"<<stage<<step<<immediate<<okay<<turns<<watcherNs<<totalNs-watcherNs<<totalNs;
+        return okay;
+    };
+    auto apply=[&](int step,QPalette &effective,const QElapsedTimer &elapsed){
+        if(!named) {
+            effective=changes[step];
+            app.setPalette(effective);
+            const bool same = app.palette().color(QPalette::Active,QPalette::Highlight)==effective.color(QPalette::Active,QPalette::Highlight);
+            if(!same)qWarning() << "MYCAL_PALETTE_APPLICATION_ROLE" << step << app.palette().color(QPalette::Active,QPalette::Highlight) << effective.color(QPalette::Active,QPalette::Highlight);
+            return same;
+        }
+        // Wait for the real watcher/application signal, not a fixed sleep.
+        QSaveFile file(configPath);
+        if(!file.open(QIODevice::WriteOnly)||file.write(namedSteps[step])!=namedSteps[step].size()||!file.commit())return fail("named config atomic write");
+        while(!namedMatches(step)&&elapsed.elapsed()<3500) {
+            QEventLoop loop;
+            QTimer limit;limit.setSingleShot(true);
+            QObject::connect(&limit,&QTimer::timeout,&loop,&QEventLoop::quit);
+            QObject::connect(&app,&QGuiApplication::paletteChanged,&loop,&QEventLoop::quit);
+            if(!namedMatches(step)) {
+                limit.start(qMax(1,3500-int(elapsed.elapsed())));
+                loop.exec(QEventLoop::AllEvents);
+            }
+        }
+        if(!namedMatches(step)||elapsed.elapsed()>3500){qWarning()<<"MYCAL_PALETTE_NAMED_TIMEOUT"<<step;return false;}
+        effective=app.palette();return true;
+    };
+    // Bound modal ownership even if the backend fails to expose an active
+    // modal widget: only a direct visible dialog of this private Window is
+    // eligible, never another app window. A failed fixture must not hang.
+    auto ownedModal=[&]() -> QDialog* {
+        if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+            if(dialog->parentWidget()==&window)return dialog;
+        for(auto *dialog:window.findChildren<QDialog*>(QString(),Qt::FindDirectChildrenOnly))
+            if(dialog->isVisible() && dialog->isModal())return dialog;
+        return nullptr;
+    };
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    QObject::connect(&deadline,&QTimer::timeout,&window,[&]{
+        if(auto *dialog=ownedModal())dialog->reject();
+        else QApplication::exit(132);
+    });
+    bool editOkay=false;
+    deadline.start(named?15000:2000);
+    QTimer::singleShot(0,&window,[&]{
+        QPointer<QDialog> dialog=ownedModal();
+        if(!dialog){fail("owned modal missing");return;}
+        QPointer<QPushButton> save=dialog->findChild<QPushButton*>("save");
+        QPointer<QPlainTextEdit> notes=dialog->findChild<QPlainTextEdit*>("calendarNotes");
+        QPointer<QWidget> stripe=dialog->findChild<QWidget*>("calendarCategoryStripe");
+        QPointer<QButtonGroup> choices=dialog->findChild<QButtonGroup*>();
+        bool okay=save&&notes&&stripe&&choices&&choices->checkedId()>=0;
+        if(!okay)qWarning() << "MYCAL_PALETTE_EDITOR_OWNERS" << bool(save) << bool(notes) << bool(stripe) << bool(choices) << (choices?choices->checkedId():-1);
+        for(int step=0;step<changes.size();++step) {
+            QPalette effective;QElapsedTimer stepTimer;stepTimer.start();
+            if(!okay || !dialog || !apply(step,effective,stepTimer) || !dialog || !save || !notes || !stripe || !choices)
+                {qWarning() << "MYCAL_PALETTE_EDITOR_STEP_ADMISSION" << step;okay=false;break;}
+            const auto fill=ChromePalette::mix(effective.base().color(),effective.text().color(),effective.base().color().lightness()<128?.145:.065);
+            auto alive=[&]{return deadline.isActive()&&dialog&&save&&notes&&stripe&&choices&&create&&tabs;};
+            auto ready=[&]{return mounted(effective,false)&&primary(save,effective,false,false)
+                && dialog->palette().window().color()==effective.base().color()
+                && notes->styleSheet().contains("background:"+fill.name())
+                && notes->styleSheet().contains("border-color:"+effective.highlight().color().name())
+                && stripe->palette().window().color()==category(choices->checkedId(),effective);};
+            const bool settled=settle("editor",step,named?3500:2000,stepTimer,ready,alive);
+            if(!alive()){okay=false;break;}
+            okay=settled&&mounted(effective)&&primary(save,effective) && dialog->palette().window().color()==effective.base().color()
+                && notes->styleSheet().contains("background:"+fill.name())
+                && notes->styleSheet().contains("border-color:"+effective.highlight().color().name())
+                && stripe->palette().window().color()==category(choices->checkedId(),effective)
+                && primaryPixel(create,effective)&&primaryPixel(save,effective);
+            if(!okay)qWarning() << "MYCAL_PALETTE_EDITOR_ROLES" << step
+                << "dialog" << dialog->palette().window().color() << effective.base().color()
+                << "field" << notes->styleSheet() << fill.name() << effective.highlight().color().name()
+                << "stripe" << stripe->palette().window().color() << category(choices->checkedId(),effective);
+        }
+        editOkay=okay;
+        if(dialog)dialog->reject();
+    });
+    editEvent(&window,sample(QDate(2032,9,13),9,"Palette fixture",2));
+    deadline.stop();
+    if(!editOkay)return fail("editor roles");
+    bool confirmOkay=false;
+    deadline.start(named?15000:2000);
+    QTimer::singleShot(0,&window,[&]{
+        QPointer<QDialog> dialog=ownedModal();
+        if(!dialog){fail("owned modal missing");return;}
+        QPointer<QPushButton> accept=dialog->findChild<QPushButton*>("calendarConfirm");
+        bool okay=bool(accept);if(!okay)fail("confirm accept missing");
+        for(int step=0;step<changes.size();++step) {
+            QPalette effective;QElapsedTimer stepTimer;stepTimer.start();
+            if(!okay || !dialog || !apply(step,effective,stepTimer) || !dialog || !accept){qWarning() << "MYCAL_PALETTE_CONFIRM_STEP_ADMISSION" << step;okay=false;break;}
+            auto alive=[&]{return deadline.isActive()&&dialog&&accept&&create&&tabs;};
+            auto ready=[&]{return mounted(effective,false)&&primary(accept,effective,true,false)
+                && dialog->palette().window().color()==effective.base().color();};
+            const bool settled=settle("confirm",step,named?3500:2000,stepTimer,ready,alive);
+            if(!alive()){okay=false;break;}
+            okay=settled&&mounted(effective)&&primary(accept,effective,true) && dialog->palette().window().color()==effective.base().color()
+                && primaryPixel(create,effective)&&primaryPixel(accept,effective,true);
+            if(!okay)qWarning() << "MYCAL_PALETTE_CONFIRM_ROLES" << step << dialog->palette().window().color() << effective.base().color();
+        }
+        confirmOkay=okay;
+        if(dialog)dialog->reject();
+    });
+    const auto accepted=confirmAction(&window,"Delete event?","This cannot be undone.","Delete event",{},true);
+    deadline.stop();
+    if(accepted||!confirmOkay)return fail("confirm roles or unexpectedly accepted");
+    return true;
+}
+
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
+    const bool named=app.arguments().size()==2&&app.arguments()[1]=="--test-native-palette";
+    // Test-only route writes only the private guardian's profile. Fail
+    // before DesktopUi construction if the real user context is present.
+    if(named&&(qEnvironmentVariable("HOME")!="/home/fixture"||
+       qEnvironmentVariable("XDG_CONFIG_HOME")!="/profile/config"||
+       QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)!="/profile/config"||
+       qEnvironmentVariable("XDG_CURRENT_DESKTOP")!="mywm"||
+       !qEnvironmentVariable("QT_QPA_PLATFORMTHEME").isEmpty()||
+       !QFileInfo("/profile/config/kdeglobals").isFile()||
+       QFileInfo("/profile/config/kdeglobals").isSymLink()))return 133;
     app.setApplicationName("MyCal");
     app.setWindowIcon(calendarIcon());
     app.setDesktopFileName("itsmesamey.mycal");
     auto type=app.font();
     if(type.pointSizeF()>0 && type.pointSizeF()<10) type.setPointSizeF(10);
     app.setFont(type);
-    DesktopUi ui(app);
+    DesktopThemeOptions options;
+    options.nativePaletteRoles=true;
+    DesktopUi ui(app,options);
     try {
         auto args=app.arguments();
+        if(named||(args.size()==2 && args[1]=="--test-palette")) return testLivePaletteRoles(app,named)?0:131;
         if(args.size()>1 && args[1]=="--test-sync") {
             QFile input,output;
             if (args.size()!=3 || !input.open(stdin,QIODevice::ReadOnly)
@@ -1253,7 +1499,7 @@ int main(int argc,char **argv) {
         w.show();
         return app.exec();
     } catch(const std::exception &e) {
-        if (app.arguments().contains("--test-sync") || app.arguments().contains("--test"))
+        if (app.arguments().contains("--test-sync") || app.arguments().contains("--test") || app.arguments().contains("--test-palette") || app.arguments().contains("--test-native-palette"))
             qWarning("%s",e.what());
         else QMessageBox::critical(nullptr,"MyCal",e.what());
         return 1;

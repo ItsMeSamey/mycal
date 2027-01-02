@@ -1,6 +1,7 @@
 #pragma once
 
 #include <smallthingz/chrome_metrics.hpp>
+#include <smallthingz/effective_palette_binding.hpp>
 #include <smallthingz/widgets.hpp>
 #include <smallthingz/wrapped_selectable_text.hpp>
 #include <QDialog>
@@ -12,9 +13,7 @@ inline bool confirmAction(QWidget *parent, const QString &heading, const QString
                           const QString &action, const QString &detail = {}, bool destructive = false)
 {
     QDialog dialog(parent);
-    auto page=dialog.palette();
-    page.setColor(QPalette::Window,page.color(QPalette::Base));
-    dialog.setPalette(page);
+    smallthingz::bindBaseWindow(dialog);
     dialog.setWindowTitle("MyCal");
     dialog.setAccessibleName(heading);
     const auto metrics = smallthingz::compactLayoutMetricsFor(dialog);
@@ -44,11 +43,8 @@ inline bool confirmAction(QWidget *parent, const QString &heading, const QString
     auto *accept = new QPushButton(action);
     buttons->addWidget(accept);
     accept->setAutoDefault(false);
-    accept->setProperty("smallthingzPrimary", true);
-    auto palette = dialog.palette();
-    palette.setColor(QPalette::WindowText, destructive ? QColor("#b32635") : palette.highlight().color().darker(125));
-    palette.setColor(QPalette::Base, destructive ? QColor(Qt::white) : palette.highlightedText().color());
-    accept->setPalette(palette);
+    accept->setObjectName("calendarConfirm");
+    smallthingz::bindPrimaryAction(*accept,destructive);
     layout->addSpacing(metrics.unit);
     layout->addLayout(buttons);
     QObject::connect(accept, &QPushButton::clicked, &dialog, &QDialog::accept);
